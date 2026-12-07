@@ -5,7 +5,7 @@ function that reads or writes it takes `uid` as a required argument and puts it
 in the WHERE clause. That is "uid scoping": one user can never see another
 user's rows, because no query exists that would return them.
 
-Later chunks add tables here (api_keys in Chunk 3, runs in Chunk 10).
+Tables: users (Chunk 2), api_keys (Chunk 3). Runs come in Chunk 10.
 """
 import sqlite3
 from collections.abc import Iterator
@@ -23,6 +23,17 @@ CREATE TABLE IF NOT EXISTS users (
     provider      TEXT,                      -- google.com, github.com, password, custom
     created_at    TEXT NOT NULL,
     last_login_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    uid         TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
+    provider    TEXT NOT NULL,               -- groq, gemini, openai, anthropic, nvidia
+    ciphertext  BLOB NOT NULL,               -- Fernet("uid|provider|key"), never the plain key
+    last4       TEXT NOT NULL,               -- only thing the UI ever shows
+    model       TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (uid, provider)              -- one key per provider per user
 );
 """
 
@@ -82,6 +93,15 @@ def upsert_user(conn: sqlite3.Connection, uid: str, email: str | None,
     user = get_user(conn, uid)
     assert user is not None
     return user
+
+
+def ensure_user(conn: sqlite3.Connection, uid: str, email: str | None = None) -> None:
+    """Make sure a users row exists (other tables point at it). Changes nothing if it does."""
+    now = _now()
+    conn.execute(
+        "INSERT OR IGNORE INTO users (uid, email, created_at, last_login_at) VALUES (?, ?, ?, ?)",
+        (uid, email, now, now),
+    )
 
 
 def get_user(conn: sqlite3.Connection, uid: str) -> UserRecord | None:

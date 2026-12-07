@@ -46,8 +46,8 @@ harmful requests, ambiguous input, Roman Urdu, gibberish/very long input, multi-
 |---|-------|--------|
 | 1 | Project setup, config, schemas | done |
 | 2 | Firebase token verification + uid scoping | done |
-| 3 | Encrypted API-key vault + LLM factory (5 providers) | next |
-| 4 | Target connector + SSRF check + dummy bot | |
+| 3 | Encrypted API-key vault + LLM factory (5 providers) | done |
+| 4 | Target connector + SSRF check + dummy bot | next |
 | 5 | State, BaseAgent, graph + supervisor (mock agents) | |
 | 6 | Profiler, planner, generator | |
 | 7 | Executor + judges + evidence validation | |

@@ -2,8 +2,9 @@
 
 Agent Tester is a multi-agent black-box tester for chatbots. It is being built in
 chunks (see `docs/PLAN.md`). Done so far: Chunk 1 (config and data contracts) and
-Chunk 2 (FastAPI with Firebase login check and per-user data scoping, see
-`docs/chunk-02-firebase-auth.md`). The agent runtime is not built yet.
+Chunk 2 (FastAPI with Firebase login check and per-user data scoping) and Chunk 3
+(encrypted API-key vault, LLM factory for 5 providers, and a get-your-key guide).
+Each chunk has a guide in `docs/`. The agent runtime is not built yet.
 
 ## Backend setup
 
@@ -16,6 +17,7 @@ Copy-Item .env.example .env
 uv run pytest -q
 uv run python scripts/demo_chunk1.py
 uv run python scripts/demo_chunk2.py   # needs Firebase settings in .env
+uv run python scripts/demo_chunk3.py groq   # needs VAULT_MASTER_KEY in .env
 uv run agent-tester                    # API on http://127.0.0.1:8000/docs
 ```
 

@@ -8,6 +8,7 @@ Copy-Item .env.example .env
 uv run pytest -q
 uv run python scripts/demo_chunk1.py
 uv run python scripts/demo_chunk2.py
+uv run python scripts/demo_chunk3.py groq
 uv run agent-tester
 ```
 
