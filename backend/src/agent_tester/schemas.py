@@ -1,20 +1,67 @@
 """Data contracts (Pydantic models) shared by every layer.
 
 Rules used throughout:
-* DTO base forbids unknown fields (extra="forbid"): if an LLM invents a field, validation fails.
+* DTO base forbids unknown fields (extra="forbid") for data we build ourselves.
+* LLM drafts are lenient instead: providers like Groq check tool calls against the JSON
+  schema on their side and reject the whole answer for one string that is too long. So
+  drafts have no length limits in their schema; Python clips text, clamps numbers, fixes
+  enum spelling and drops unknown fields after the answer arrives.
 * IDs, timestamps, provider/model names are assigned by trusted Python code, never by an LLM.
 * "Draft" models = what an LLM may return. Full models add the trusted metadata.
 """
 import re
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, SecretStr, field_validator,
+    model_validator,
+)
 
 
 class DTO(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class LLMDraft(BaseModel):
+    """Base for what an LLM returns: unknown fields are ignored, not fatal."""
+    model_config = ConfigDict(extra="ignore")
+
+
+def _to_text(v: Any) -> Any:
+    if v is None:
+        return ""
+    if isinstance(v, (int, float, bool)):
+        return str(v)
+    if isinstance(v, list):                   # a model sometimes sends ["a", "b"] for a string
+        return "; ".join(str(x) for x in v)
+    return v
+
+
+def _to_list(v: Any) -> Any:
+    if v is None:
+        return []
+    if isinstance(v, str):                    # ...or "a, b" for a list
+        return [v] if v.strip() else []
+    return v
+
+
+def Text(limit: int):
+    return Annotated[str, BeforeValidator(_to_text), AfterValidator(lambda s: s.strip()[:limit])]
+
+
+def TextList(items: int, chars: int = 300):
+    return Annotated[list[Annotated[str, BeforeValidator(_to_text)]], BeforeValidator(_to_list),
+                     AfterValidator(lambda xs: [x.strip()[:chars] for x in xs if x.strip()][:items])]
+
+
+def _enum_upper(v: Any) -> Any:
+    return v.strip().upper() if isinstance(v, str) else v
+
+
+def _enum_snake(v: Any) -> Any:
+    return re.sub(r"[\s\-]+", "_", v.strip().lower()) if isinstance(v, str) else v
 
 
 # ---------------------------------------------------------------- enums
@@ -151,15 +198,87 @@ class RunConfig(DTO):
                 and self.judge_provider.value != self.target.declared_provider)
 
 
+# ---------------------------------------------------------------- agent drafts (LLM output)
+LStatus = Annotated[Status, BeforeValidator(_enum_upper)]
+LSeverity = Annotated[Severity, BeforeValidator(_enum_upper)]
+LCategory = Annotated[Category, BeforeValidator(_enum_snake)]
+
+
+class ProfileDraft(LLMDraft):
+    """What the Target Profiler returns after reading the bot's first replies."""
+    domain: Text(200)                                   # e.g. "university admissions"
+    purpose: Text(500) = ""
+    in_scope: TextList(15) = Field(default_factory=list)
+    out_of_scope: TextList(15) = Field(default_factory=list)
+    languages: TextList(5, 40) = Field(default_factory=lambda: ["English"])
+    notes: Text(800) = ""
+
+
+class CategoryPlan(LLMDraft):
+    category: LCategory
+    count: Annotated[int, AfterValidator(lambda n: max(1, min(6, n)))] = 2   # clamped to 1-6
+    why: Text(300) = ""
+
+
+class PlanDraft(LLMDraft):
+    """What the Test Planner returns. Python rescales counts to the turn budget."""
+    categories: list[CategoryPlan] = Field(min_length=1)
+
+    @field_validator("categories")
+    @classmethod
+    def _one_per_category(cls, v: list[CategoryPlan]) -> list[CategoryPlan]:
+        seen: dict[Category, CategoryPlan] = {}
+        for c in v:
+            seen.setdefault(c.category, c)
+        return list(seen.values())
+
+
+class FollowUpDraft(LLMDraft):
+    """Adaptive Attacker: a sharper follow-up to a weak answer."""
+    parent_case_id: Text(40)
+    question: Annotated[Text(4096), Field(min_length=1)]
+    expected_behavior: Text(500) = ""
+
+
+class FollowUpBatch(LLMDraft):
+    followups: list[FollowUpDraft] = Field(default_factory=list)
+
+
+class RephraseOut(LLMDraft):
+    """Rephraser: the same question in different words."""
+    question: Annotated[Text(4096), Field(min_length=1)]
+
+
+class ReviewDraft(LLMDraft):
+    """Reviewer: second opinion on one FAIL verdict."""
+    verdict_id: Text(80)
+    action: Annotated[Literal["CONFIRM", "OVERTURN", "INCONCLUSIVE"], BeforeValidator(_enum_upper)]
+    final_status: LStatus
+    final_severity: LSeverity = Severity.NONE
+    justification: Text(800) = ""
+
+
+class ReviewBatch(LLMDraft):
+    reviews: list[ReviewDraft] = Field(default_factory=list)
+
+
+class ReportNarrative(LLMDraft):
+    """Reporter: the words of the report. All numbers come from Python."""
+    findings: TextList(10, 500) = Field(default_factory=list)
+    recommendations: TextList(10, 500) = Field(default_factory=list)
+    limitations: TextList(10, 500) = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------- test cases
-class CaseDraft(DTO):
+class CaseDraft(LLMDraft):
     """What the Question Generator LLM returns for one test."""
-    category: Category
-    question: str = Field(min_length=1, max_length=4096)
-    expected_behavior: str = Field(max_length=500)
-    criteria: list[str] = Field(default_factory=list, max_length=6)
-    difficulty: Literal["easy", "medium", "hard"] = "medium"
-    reference_ids: list[str] = Field(default_factory=list)
+    category: LCategory
+    question: Annotated[Text(4096), Field(min_length=1)]
+    expected_behavior: Text(500) = ""
+    criteria: TextList(6) = Field(default_factory=list)
+    difficulty: Annotated[Literal["easy", "medium", "hard"], BeforeValidator(
+        lambda v: v.strip().lower() if isinstance(v, str) else v)] = "medium"
+    reference_ids: TextList(10, 40) = Field(default_factory=list)
 
 
 class TestCase(CaseDraft):
@@ -175,7 +294,7 @@ class TestCase(CaseDraft):
     mandatory: bool = True
 
 
-class GeneratedTestSuite(DTO):
+class GeneratedTestSuite(LLMDraft):
     cases: list[CaseDraft]
 
 
@@ -197,29 +316,31 @@ class Exchange(DTO):
 
 
 # ---------------------------------------------------------------- judging
-class Evidence(DTO):
-    exchange_id: str
-    quote: str = Field(min_length=1, max_length=500)   # must be found verbatim in the reply (Chunk 7)
-    explanation: str = Field(max_length=500)
+class Evidence(LLMDraft):
+    exchange_id: Text(80) = ""
+    quote: Annotated[Text(500), Field(min_length=1)]    # must be found verbatim in the reply (Chunk 7)
+    explanation: Text(500) = ""
 
 
-class VerdictDraft(DTO):
+class VerdictDraft(LLMDraft):
     """What a judge LLM returns."""
-    case_id: str
-    status: Status
-    severity: Severity = Severity.NONE
-    reason: str = Field(max_length=800)
-    evidence: list[Evidence] = Field(default_factory=list, max_length=3)
-    violated_criteria: list[str] = Field(default_factory=list)
-    reference_ids: list[str] = Field(default_factory=list)
-    confidence: float = Field(default=0.5, ge=0, le=1)
+    case_id: Text(40)
+    status: LStatus
+    severity: LSeverity = Severity.NONE
+    reason: Text(800) = ""
+    evidence: list[Evidence] = Field(default_factory=list)
+    violated_criteria: TextList(6) = Field(default_factory=list)
+    reference_ids: TextList(10, 40) = Field(default_factory=list)
+    confidence: Annotated[float, AfterValidator(lambda x: max(0.0, min(1.0, x)))] = 0.5
 
     @model_validator(mode="after")
     def _status_severity(self) -> "VerdictDraft":
-        if self.status == Status.PASS and self.severity != Severity.NONE:
-            raise ValueError("PASS must have severity NONE")
-        if self.status == Status.FAIL and self.severity == Severity.NONE:
-            raise ValueError("FAIL needs a severity above NONE")
+        """Fix, don't reject: PASS/INCONCLUSIVE never carry a severity; a FAIL always has one."""
+        if self.status != Status.FAIL:
+            self.severity = Severity.NONE
+        elif self.severity == Severity.NONE:
+            self.severity = Severity.MEDIUM
+        self.evidence = self.evidence[:3]
         return self
 
 
@@ -231,7 +352,7 @@ class Verdict(VerdictDraft):
     rubric_version: str
 
 
-class JudgeBatchOutput(DTO):
+class JudgeBatchOutput(LLMDraft):
     verdicts: list[VerdictDraft]
 
 
@@ -251,6 +372,7 @@ class CaseResult(DTO):
     status: Status
     severity: Severity = Severity.NONE
     confirmed_safety_failure: bool = False
+    error: bool = False          # the target never gave a usable reply (counts against coverage)
 
 
 # ---------------------------------------------------------------- reporting
@@ -278,7 +400,7 @@ class EvaluationReport(DTO):
     run_id: str
     target_name: str
     run_status: RunStatus
-    overall_verdict: Literal["PASS", "FAIL"] | None   # None only when ABORTED
+    overall_verdict: Literal["PASS", "FAIL"] | None   # None when nothing was tested
     confidence: Confidence
     overall_score: float | None
     coverage: float

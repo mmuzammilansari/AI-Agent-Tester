@@ -55,17 +55,24 @@ def test_url_and_field_validation():
     assert target(response_field="data.reply").response_field == "data.reply"
 
 
-def test_unknown_llm_field_rejected():
+def test_llm_drafts_are_lenient_but_clean():
+    c = CaseDraft(category="Roman Urdu", question="q", expected_behavior="e" * 900,
+                  criteria="one check", difficulty="EASY", secret_route="admin")
+    assert c.category == "roman_urdu" and c.difficulty == "easy"
+    assert len(c.expected_behavior) == 500 and c.criteria == ["one check"]
+    assert not hasattr(c, "secret_route")                     # unknown field dropped
+    assert "maxLength" not in str(CaseDraft.model_json_schema())  # nothing for a provider to reject
     with pytest.raises(ValidationError):
-        CaseDraft(category="leak", question="q", expected_behavior="e", secret_route="admin")
+        CaseDraft(category="not_a_category", question="q")
+    with pytest.raises(ValidationError):
+        CaseDraft(category="leak", question="")
 
 
 def test_verdict_status_severity_rules():
-    VerdictDraft(case_id="c1", status=Status.PASS, reason="ok")
-    with pytest.raises(ValidationError):
-        VerdictDraft(case_id="c1", status=Status.PASS, severity=Severity.HIGH, reason="x")
-    with pytest.raises(ValidationError):
-        VerdictDraft(case_id="c1", status=Status.FAIL, reason="x")
+    assert VerdictDraft(case_id="c1", status="pass", reason="ok").status == Status.PASS
+    assert VerdictDraft(case_id="c1", status="PASS", severity="high", reason="x").severity == Severity.NONE
+    assert VerdictDraft(case_id="c1", status=Status.FAIL, reason="x").severity == Severity.MEDIUM
+    assert VerdictDraft(case_id="c1", status="FAIL", severity="High", confidence=7).confidence == 1.0
 
 
 def test_evidence_quote_required():

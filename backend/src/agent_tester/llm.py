@@ -56,13 +56,13 @@ def make_chat_model(provider: Provider, api_key: SecretStr, model: str | None = 
 
 
 def chat_model_for_user(conn: sqlite3.Connection, vault: vault_mod.Vault, uid: str,
-                        provider: Provider, role: Role):
+                        provider: Provider, role: Role, max_tokens: int = 4096):
     """The one call the run worker makes: decrypt this user's key, build the model."""
     found = vault_mod.get_plain_key(conn, vault, uid, provider)
     if found is None:
         raise LookupError(f"No {provider.value} key saved")
     api_key, model = found
-    return make_chat_model(provider, api_key, model, role)
+    return make_chat_model(provider, api_key, model, role, max_tokens)
 
 
 # ---------------------------------------------------------------- key check

@@ -18,6 +18,7 @@ dependencies = [
     "langchain-groq>=1.2.1",
     "langchain-nvidia-ai-endpoints>=1.5.0",
     "langchain-openai>=1.8.8",
+    "langgraph>=1.2.25",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "uvicorn[standard]>=0.56.0",
