@@ -25,6 +25,7 @@ dependencies = [
 
 [project.scripts]
 agent-tester = "agent_tester:main"
+dummy-bot = "agent_tester.dummy_bot:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

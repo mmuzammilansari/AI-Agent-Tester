@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     response_cap_bytes: int = 64 * 1024
     stored_text_cap: int = 8192
 
+    # ---- target safety (SSRF) ----
+    # Local/private addresses (localhost, 192.168.x, 10.x ...) are blocked unless allowed.
+    # Unset = allowed in dev (so the dummy bot on localhost works), blocked in prod.
+    allow_local_targets: bool | None = None
+    target_max_retries: int = Field(default=2, ge=0, le=5)
+
     # ---- server load protection ----
     max_concurrent_runs: int = Field(default=2, ge=1)
     max_runs_per_user_per_day: int = Field(default=5, ge=1)
@@ -69,6 +75,12 @@ class Settings(BaseSettings):
                 raise ValueError(f"Missing required settings in prod: {', '.join(missing)}")
         return self
 
+
+    @property
+    def local_targets_allowed(self) -> bool:
+        if self.allow_local_targets is None:
+            return self.app_env == "dev"
+        return self.allow_local_targets
 
     def resolve(self, path: str) -> Path:
         """Turn a relative path from .env (e.g. '../secrets/x.json') into an absolute one."""

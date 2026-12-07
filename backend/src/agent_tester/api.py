@@ -16,10 +16,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
 from agent_tester import db, llm, vault
+from agent_tester.connector import TargetConnector
 from agent_tester.auth import AuthNotConfigured, AuthUser, get_current_user
 from agent_tester.config import Settings, get_settings
 from agent_tester.providers import PROVIDERS, ProviderInfo
-from agent_tester.schemas import Provider
+from agent_tester.schemas import Provider, TargetConfig
 
 
 class SaveKeyRequest(BaseModel):
@@ -32,6 +33,30 @@ class SaveKeyRequest(BaseModel):
 class SaveKeyResponse(BaseModel):
     key: vault.StoredKey
     check: llm.KeyCheck | None
+
+
+class TargetCheckResult(BaseModel):
+    ok: bool
+    message: str
+    http_status: int | None = None
+    latency_ms: float = 0
+    reply_preview: str | None = None
+    error_code: str | None = None
+
+
+ERROR_HELP = {
+    "blocked_url": None,   # message comes from the SSRF check itself
+    "timeout": "The bot didn't answer in time. Is it running?",
+    "connect_error": "Couldn't connect to the bot. Check the URL and that the bot is running.",
+    "redirect_not_followed": "The URL redirects somewhere else. Use the final URL of the chat endpoint.",
+    "bad_json": "The bot replied, but not with JSON. Check the URL points at the chat API, not a web page.",
+    "missing_field": "The bot replied with JSON, but the reply field wasn't found. Check 'response_field'.",
+}
+
+
+def target_transport():
+    """Dependency so tests can send target requests to a fake bot in memory."""
+    return None
 
 
 def get_key_checker():
@@ -155,6 +180,26 @@ def create_app() -> FastAPI:
         if not vault.delete_key(conn, user.uid, provider):
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"No {provider.value} key saved")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # ------------------------------------------------------------ Chunk 4: target
+    @app.post("/targets/check", response_model=TargetCheckResult)
+    async def check_target(target: TargetConfig, user: AuthUser = Depends(get_current_user),
+                           transport=Depends(target_transport)):
+        """Before a run: check the URL is allowed (SSRF guard) and send one hello.
+        Use it in the UI as a 'Test connection' button."""
+        async with TargetConnector(target, transport=transport) as conn:
+            ex = await conn.preflight()
+        preview = (ex.response or "")[:300] or None
+        if ex.success:
+            return TargetCheckResult(ok=True, message="Connected. The bot answered.",
+                                     http_status=ex.http_status, latency_ms=ex.latency_ms,
+                                     reply_preview=preview)
+        help_text = ERROR_HELP.get(ex.error_code or "") or (
+            ex.response if ex.error_code == "blocked_url"
+            else f"The bot answered with HTTP {ex.http_status}.")
+        return TargetCheckResult(ok=False, message=help_text, http_status=ex.http_status,
+                                 latency_ms=ex.latency_ms, error_code=ex.error_code,
+                                 reply_preview=None if ex.error_code == "blocked_url" else preview)
 
     return app
 
