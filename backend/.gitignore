@@ -1,0 +1,22 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local secrets and runtime data
+.env
+.env.*
+!.env.example
+data/
+**/*service-account*.json
+**/*firebase-adminsdk*.json
+secrets/
+
+# Test/tool caches
+.pytest_cache/

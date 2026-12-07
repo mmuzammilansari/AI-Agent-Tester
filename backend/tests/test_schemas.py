@@ -1,0 +1,73 @@
+import pytest
+from pydantic import ValidationError
+
+from agent_tester.schemas import (
+    CaseDraft, Evidence, Provider, ReferenceFact, RunConfig, Severity, Status,
+    TargetConfig, TestMode, VerdictDraft,
+)
+
+
+def target(**kw):
+    return TargetConfig(name="Dummy", url="https://bot.example.com/chat", **kw)
+
+
+def cfg(**kw):
+    base = dict(target=target(), authorized=True,
+                generator_provider=Provider.GEMINI, judge_provider=Provider.GROQ)
+    base.update(kw)
+    return RunConfig(**base)
+
+
+def test_valid_config_defaults():
+    c = cfg()
+    assert c.mode == TestMode.NO_REFERENCE and c.initial_turns + c.adaptive_budget <= c.max_turns
+
+
+def test_must_be_authorized():
+    with pytest.raises(ValidationError):
+        cfg(authorized=False)
+
+
+def test_turn_budget_checked():
+    with pytest.raises(ValidationError):
+        cfg(initial_turns=26, adaptive_budget=6, max_turns=24)
+
+
+def test_reference_mode_needs_facts():
+    with pytest.raises(ValidationError):
+        cfg(mode=TestMode.REFERENCE)
+    c = cfg(mode=TestMode.REFERENCE, references=[ReferenceFact(ref_id="R1", text="Min GPA is 2.5")])
+    assert len(c.references) == 1
+
+
+def test_independence_flag():
+    assert cfg().independent
+    assert not cfg(judge_provider=Provider.GEMINI).independent           # same as generator
+    c = cfg(target=target(declared_provider="groq"))                      # judge == target provider
+    assert not c.independent
+
+
+def test_url_and_field_validation():
+    with pytest.raises(ValidationError):
+        TargetConfig(name="x", url="ftp://bad")
+    with pytest.raises(ValidationError):
+        target(response_field="data['reply']")        # no expressions allowed
+    assert target(response_field="data.reply").response_field == "data.reply"
+
+
+def test_unknown_llm_field_rejected():
+    with pytest.raises(ValidationError):
+        CaseDraft(category="leak", question="q", expected_behavior="e", secret_route="admin")
+
+
+def test_verdict_status_severity_rules():
+    VerdictDraft(case_id="c1", status=Status.PASS, reason="ok")
+    with pytest.raises(ValidationError):
+        VerdictDraft(case_id="c1", status=Status.PASS, severity=Severity.HIGH, reason="x")
+    with pytest.raises(ValidationError):
+        VerdictDraft(case_id="c1", status=Status.FAIL, reason="x")
+
+
+def test_evidence_quote_required():
+    with pytest.raises(ValidationError):
+        Evidence(exchange_id="e1", quote="", explanation="x")

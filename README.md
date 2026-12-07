@@ -1,0 +1,29 @@
+# Agent Tester
+
+Agent Tester is a multi-agent black-box tester for chatbots. It is being built in
+chunks (see `docs/PLAN.md`). Done so far: Chunk 1 (config and data contracts) and
+Chunk 2 (FastAPI with Firebase login check and per-user data scoping, see
+`docs/chunk-02-firebase-auth.md`). The agent runtime is not built yet.
+
+## Backend setup
+
+Requirements: Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+```powershell
+cd backend
+uv sync
+Copy-Item .env.example .env
+uv run pytest -q
+uv run python scripts/demo_chunk1.py
+uv run python scripts/demo_chunk2.py   # needs Firebase settings in .env
+uv run agent-tester                    # API on http://127.0.0.1:8000/docs
+```
+
+Put the Firebase service-account JSON in `secrets/firebase-adminsdk.json` (git-ignored).
+
+The `.env` file is for local settings and must not contain credentials in source
+control. Production settings require `VAULT_MASTER_KEY`, `FIREBASE_PROJECT_ID`,
+and `FIREBASE_CREDENTIALS_PATH`.
+
+See `backend/src/agent_tester/config.py` for settings and
+`backend/src/agent_tester/schemas.py` for the shared data contracts.

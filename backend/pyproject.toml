@@ -1,0 +1,30 @@
+[project]
+name = "agent-tester"
+version = "0.1.0"
+description = "Multi-agent black-box tester for chatbots: tricky questions, judges, PASS/FAIL report."
+readme = "README.md"
+authors = [
+    { name = "mmuzammilansari", email = "mmuzammilansar@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.2",
+    "firebase-admin>=7.8.0",
+    "httpx>=0.28.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "uvicorn[standard]>=0.56.0",
+]
+
+[project.scripts]
+agent-tester = "agent_tester:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    "pytest>=9.2.0",
+]
