@@ -20,12 +20,11 @@ COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data && chown app:app /data
 
 # HOST=auto listens on IPv4 and IPv6 (Railway's private network needs IPv6).
-# DATA_DIR holds the SQLite database: mount a volume here.
+# DATA_DIR holds the SQLite database: mount a volume here (Railway Volume or a docker-compose named volume).
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 \
     APP_ENV=prod HOST=auto PORT=8000 DATA_DIR=/data
 WORKDIR /app
 EXPOSE 8000
-VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import os,urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\",\"8000\")}/health', timeout=4)" || exit 1
 
