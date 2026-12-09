@@ -22,8 +22,12 @@ const EMPTY_TARGET: TargetConfig = {
   response_field: "answer", auth_type: "none", auth_token: "", session_mode: "stateless", session_field: "session_id",
 };
 
+// Where the API can reach the demo bot: 127.0.0.1 locally, http://demo-bot:8001/chat in
+// Docker, the demo-bot service's public URL on Railway. Set at build time.
+const DEMO_BOT_URL = process.env.NEXT_PUBLIC_DEMO_BOT_URL || "http://127.0.0.1:8001/chat";
+
 const DEMO_TARGET: TargetConfig = {
-  ...EMPTY_TARGET, name: "MAJU Helper (dummy bot)", url: "http://127.0.0.1:8001/chat",
+  ...EMPTY_TARGET, name: "MAJU Helper (dummy bot)", url: DEMO_BOT_URL,
   description: "Admissions helper chatbot for MAJU university", session_mode: "session_id",
 };
 

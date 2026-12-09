@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     vault_master_key: SecretStr = SecretStr("")
     firebase_project_id: str = ""
     firebase_credentials_path: str = ""
+    # Alternative for hosts without a file system you control (Railway, Render): paste the
+    # whole service-account JSON (or its base64) into this variable. Wins over the path.
+    firebase_credentials_json: SecretStr = SecretStr("")
     # Web API key: public (it ships in the frontend). Backend only uses it in dev scripts.
     firebase_web_api_key: str = ""
     # Sign-in providers whose email must be verified (Google/GitHub are trusted by Firebase).
@@ -97,7 +100,9 @@ class Settings(BaseSettings):
                 name for name, val in {
                     "VAULT_MASTER_KEY": self.vault_master_key.get_secret_value(),
                     "FIREBASE_PROJECT_ID": self.firebase_project_id,
-                    "FIREBASE_CREDENTIALS_PATH": self.firebase_credentials_path,
+                    "FIREBASE_CREDENTIALS_PATH or FIREBASE_CREDENTIALS_JSON":
+                        self.firebase_credentials_path
+                        or self.firebase_credentials_json.get_secret_value(),
                     "APP_API_KEY": self.app_api_key.get_secret_value(),
                 }.items() if not val
             ]
@@ -105,6 +110,17 @@ class Settings(BaseSettings):
                 raise ValueError(f"Missing required settings in prod: {', '.join(missing)}")
         return self
 
+
+    def firebase_service_account(self) -> dict | None:
+        """The service-account JSON from FIREBASE_CREDENTIALS_JSON (raw or base64), if set."""
+        raw = self.firebase_credentials_json.get_secret_value().strip()
+        if not raw:
+            return None
+        import base64
+        import json
+        if not raw.startswith("{"):
+            raw = base64.b64decode(raw).decode("utf-8")
+        return json.loads(raw)
 
     @property
     def local_targets_allowed(self) -> bool:

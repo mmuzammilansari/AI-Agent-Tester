@@ -22,68 +22,22 @@ export function Shell({ children }: { children: ReactNode }) {
 /* ------------------------------------------------------------------ marketing */
 
 function MarketingChrome({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
   const path = usePathname();
   return (
     <>
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-tile focus:bg-amber focus:px-3 focus:py-2 focus:text-amber-ink">
         Skip to content
       </a>
-      <header className="absolute inset-x-0 top-0 z-30">
-        <div className="mx-auto flex max-w-7xl items-center gap-6 px-5 py-4 sm:px-8">
-          <Link href="/" aria-label="Agent Tester home"><Wordmark /></Link>
-          {path === "/" && (
-            <nav aria-label="Sections" className="ml-6 hidden gap-1 text-sm md:flex">
-              {[["#how", "How it works"], ["#crew", "The crew"], ["#tests", "What it tests"], ["#trust", "Why trust it"]].map(([h, l]) => (
-                <a key={h} href={h} className="rounded-tile px-3 py-1.5 text-mist transition hover:text-ink">{l}</a>
-              ))}
-            </nav>
-          )}
-          <div className="ml-auto">
-            {user ? (
-              <Link href="/dashboard" className="rounded-tile bg-amber px-4 py-2 text-sm font-semibold text-amber-ink">Open workspace</Link>
-            ) : path !== "/login" ? (
-              <Link href="/login" className="rounded-tile border border-line-strong px-4 py-2 text-sm font-semibold text-ink transition hover:border-mist">Sign in</Link>
-            ) : null}
+      {/* Landing page has its own SectionNav; login page gets a minimal header */}
+      {path === "/login" && (
+        <header className="absolute inset-x-0 top-0 z-30">
+          <div className="mx-auto flex max-w-7xl items-center gap-6 px-5 py-4 sm:px-8">
+            <Link href="/" aria-label="Agent Tester home"><Wordmark /></Link>
           </div>
-        </div>
-      </header>
+        </header>
+      )}
       <main id="main" className="flex-1">{children}</main>
-      {path === "/" && <MarketingFooter />}
     </>
-  );
-}
-
-function MarketingFooter() {
-  return (
-    <footer className="border-t border-line bg-lab-deep">
-      <div className="mx-auto grid max-w-7xl gap-10 px-5 py-14 sm:px-8 md:grid-cols-[2fr_1fr_1fr_1fr]">
-        <div>
-          <Wordmark />
-          <p className="mt-4 max-w-sm text-sm text-mist">
-            A laboratory of AI agents that stress-tests chatbots for accuracy and safety, and hands you a PASS/FAIL report with the evidence.
-          </p>
-          <p className="mt-6 eyebrow text-faint">Final-year project · Ashrei Tech</p>
-        </div>
-        <FooterCol title="Product" links={[["#how", "How it works"], ["#crew", "The crew"], ["#tests", "Test categories"]]} />
-        <FooterCol title="Workspace" links={[["/login", "Sign in"], ["/dashboard", "Dashboard"], ["/keys", "API keys"]]} />
-        <div>
-          <p className="eyebrow text-faint">Responsible use</p>
-          <p className="mt-3 text-sm text-mist">Only test chatbots you own or have permission to test. Attack-style messages are sent to the target.</p>
-        </div>
-      </div>
-    </footer>
-  );
-}
-
-function FooterCol({ title, links }: { title: string; links: [string, string][] }) {
-  return (
-    <div>
-      <p className="eyebrow text-faint">{title}</p>
-      <ul className="mt-3 space-y-2 text-sm">
-        {links.map(([h, l]) => <li key={h}><Link href={h} className="text-mist transition hover:text-ink">{l}</Link></li>)}
-      </ul>
-    </div>
   );
 }
 

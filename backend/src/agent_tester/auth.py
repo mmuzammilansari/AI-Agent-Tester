@@ -52,15 +52,21 @@ class FirebaseVerifier:
         import firebase_admin
         from firebase_admin import credentials
 
-        if not settings.firebase_project_id or not settings.firebase_credentials_path:
+        try:
+            info = settings.firebase_service_account()
+        except ValueError as e:     # bad JSON or bad base64
+            raise AuthNotConfigured(f"FIREBASE_CREDENTIALS_JSON is not valid JSON: {e}") from None
+        if not settings.firebase_project_id or not (info or settings.firebase_credentials_path):
             raise AuthNotConfigured(
-                "Set FIREBASE_PROJECT_ID and FIREBASE_CREDENTIALS_PATH in backend/.env")
-        cred_path = settings.resolve(settings.firebase_credentials_path)
-        if not cred_path.is_file():
-            raise AuthNotConfigured(f"Service-account file not found: {cred_path}")
+                "Set FIREBASE_PROJECT_ID and FIREBASE_CREDENTIALS_PATH (or FIREBASE_CREDENTIALS_JSON)")
+        if info is None:
+            cred_path = settings.resolve(settings.firebase_credentials_path)
+            if not cred_path.is_file():
+                raise AuthNotConfigured(f"Service-account file not found: {cred_path}")
+            info = json.loads(cred_path.read_text(encoding="utf-8"))
 
         # catch a wrong file early: the key must belong to the configured project
-        key_project = json.loads(cred_path.read_text(encoding="utf-8")).get("project_id")
+        key_project = info.get("project_id")
         if key_project != settings.firebase_project_id:
             raise AuthNotConfigured(
                 f"Service account is for project '{key_project}', "
@@ -71,7 +77,7 @@ class FirebaseVerifier:
                 self.app = firebase_admin.get_app()
             except ValueError:  # not initialized yet
                 self.app = firebase_admin.initialize_app(
-                    credentials.Certificate(str(cred_path)),
+                    credentials.Certificate(info),
                     {"projectId": settings.firebase_project_id},
                 )
 

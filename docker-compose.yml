@@ -1,0 +1,70 @@
+# Agent Tester: the whole app in Docker.
+#
+#   Copy-Item compose.env.example .env      # then fill in .env (see the comments in it)
+#   docker compose up --build               # website on http://localhost:3000
+#
+# Services
+#   frontend  Next.js website, the only thing you open in the browser (port 3000)
+#   backend   FastAPI + LangGraph API; SQLite lives in the "agent-data" volume
+#   demo-bot  the MAJU Helper dummy bot: http://demo-bot:8001/chat (weak) and
+#             http://demo-bot:8001/safe/chat (safe). Use these URLs in "New evaluation".
+
+name: agent-tester
+
+services:
+  backend:
+    build: ./backend
+    image: agent-tester-backend
+    restart: unless-stopped
+    environment:
+      APP_ENV: prod
+      DATA_DIR: /data
+      APP_API_KEY: ${APP_API_KEY:?set APP_API_KEY in .env}
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:?set VAULT_MASTER_KEY in .env}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?set FIREBASE_PROJECT_ID in .env}
+      FIREBASE_CREDENTIALS_PATH: /run/secrets/firebase-adminsdk.json
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+      # The demo bot is on the private Docker network, so local targets must be allowed.
+      # Leave this off on a public server.
+      ALLOW_LOCAL_TARGETS: "true"
+      MAX_CONCURRENT_RUNS: ${MAX_CONCURRENT_RUNS:-2}
+      MAX_RUNS_PER_USER_PER_DAY: ${MAX_RUNS_PER_USER_PER_DAY:-5}
+    volumes:
+      - agent-data:/data
+      - ./secrets/firebase-adminsdk.json:/run/secrets/firebase-adminsdk.json:ro
+    ports:
+      - "127.0.0.1:8000:8000"     # only for debugging from this PC; the website uses the network
+
+  demo-bot:
+    image: agent-tester-backend
+    build: ./backend
+    restart: unless-stopped
+    command: ["dummy-bot", "--both"]
+    environment:
+      PORT: 8001
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_FIREBASE_API_KEY: ${NEXT_PUBLIC_FIREBASE_API_KEY:?set NEXT_PUBLIC_FIREBASE_API_KEY in .env}
+        NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ${NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN:-${FIREBASE_PROJECT_ID}.firebaseapp.com}
+        NEXT_PUBLIC_FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID}
+        NEXT_PUBLIC_FIREBASE_APP_ID: ${NEXT_PUBLIC_FIREBASE_APP_ID:-}
+        # "Fill in the demo bot" on New evaluation uses this URL (weak mode).
+        NEXT_PUBLIC_DEMO_BOT_URL: http://demo-bot:8001/chat
+    image: agent-tester-frontend
+    restart: unless-stopped
+    environment:
+      APP_API_KEY: ${APP_API_KEY}
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  agent-data:

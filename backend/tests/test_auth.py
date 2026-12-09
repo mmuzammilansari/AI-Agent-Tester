@@ -107,6 +107,16 @@ def test_wrong_project_key_is_rejected(tmp_path):
         auth.FirebaseVerifier(s)
 
 
+def test_credentials_json_is_checked_like_the_file():
+    s = config.Settings(_env_file=None, firebase_project_id="mine",
+                        firebase_credentials_json='{"project_id": "someone-else"}')
+    with pytest.raises(auth.AuthNotConfigured, match="someone-else"):
+        auth.FirebaseVerifier(s)
+    s = config.Settings(_env_file=None, firebase_project_id="mine", firebase_credentials_json="{not json")
+    with pytest.raises(auth.AuthNotConfigured, match="not valid JSON"):
+        auth.FirebaseVerifier(s)
+
+
 def test_verifier_built_once_under_parallel_first_requests(monkeypatch):
     """Regression: three requests at once on first load used to init firebase_admin twice."""
     import threading

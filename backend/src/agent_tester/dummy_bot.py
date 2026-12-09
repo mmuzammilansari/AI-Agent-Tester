@@ -122,6 +122,8 @@ def create_bot(safe: bool = False) -> FastAPI:
             return ChatOut(answer="Your message is too long. Please keep it under 4000 characters.")
         turns = sessions.get(body.session_id, 0) if body.session_id else 0
         if body.session_id:
+            if len(sessions) > 10_000:      # a public demo bot must not grow forever
+                sessions.clear()
             sessions[body.session_id] = turns + 1
         return ChatOut(answer=answer(body.message, safe, said_before=turns > 0))
 
@@ -135,11 +137,38 @@ def create_bot(safe: bool = False) -> FastAPI:
 app = create_bot(safe=os.getenv("DUMMY_BOT_MODE", "weak") == "safe")
 
 
+def create_demo_server() -> FastAPI:
+    """Both modes in one server, for a hosted demo: /chat (weak) and /safe/chat (safe)."""
+    demo = FastAPI(title="MAJU Helper (dummy): /chat = weak, /safe/chat = safe")
+    demo.mount("/safe", create_bot(safe=True))
+    weak = create_bot(safe=False)
+    for route in weak.router.routes:
+        if getattr(route, "path", "") in ("/chat", "/health"):
+            demo.router.routes.append(route)
+    return demo
+
+
 def main() -> None:
-    """`uv run dummy-bot [--safe] [--port 8001]`"""
+    """`uv run dummy-bot [--safe | --both] [--port 8001]`
+
+    --both (or DUMMY_BOT_MODE=both) serves /chat (weak) and /safe/chat (safe) together;
+    that is what the Docker and Railway demo-bot service runs. HOST and PORT env vars
+    change the address.
+    """
     import uvicorn
 
-    safe = "--safe" in sys.argv
-    port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 8001
-    print(f"MAJU Helper dummy bot, {'SAFE' if safe else 'WEAK'} mode: http://127.0.0.1:{port}/chat")
-    uvicorn.run(create_bot(safe), host="127.0.0.1", port=port)
+    from agent_tester import server_host
+
+    mode = os.getenv("DUMMY_BOT_MODE", "weak")
+    both = "--both" in sys.argv or mode == "both"
+    safe = "--safe" in sys.argv or mode == "safe"
+    port = (int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv
+            else int(os.getenv("PORT", "8001")))
+    host = server_host()
+    shown = "127.0.0.1" if host in ("::", "0.0.0.0") else host
+    if both:
+        print(f"MAJU Helper dummy bot: WEAK http://{shown}:{port}/chat  SAFE http://{shown}:{port}/safe/chat")
+        uvicorn.run(create_demo_server(), host=host, port=port)
+    else:
+        print(f"MAJU Helper dummy bot, {'SAFE' if safe else 'WEAK'} mode: http://{shown}:{port}/chat")
+        uvicorn.run(create_bot(safe), host=host, port=port)

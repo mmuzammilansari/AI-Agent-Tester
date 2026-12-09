@@ -88,9 +88,15 @@ def main() -> None:
         from agent_tester.schemas import Provider
         ok = v.decrypt("u", Provider.GROQ, v.encrypt("u", Provider.GROQ, "x")).get_secret_value() == "x"
         check("vault key", ok, "encrypt/decrypt round trip")
-    cred = s.resolve(s.firebase_credentials_path) if s.firebase_credentials_path else None
-    check("Firebase service-account file", bool(cred and cred.exists()), str(cred),
-          "set FIREBASE_CREDENTIALS_PATH in backend/.env")
+    if s.firebase_credentials_json.get_secret_value():
+        with guarded("Firebase service-account JSON", "FIREBASE_CREDENTIALS_JSON must be the JSON or its base64"):
+            info = s.firebase_service_account() or {}
+            check("Firebase service-account JSON", info.get("project_id") == s.firebase_project_id,
+                  f"from FIREBASE_CREDENTIALS_JSON, project {info.get('project_id')}")
+    else:
+        cred = s.resolve(s.firebase_credentials_path) if s.firebase_credentials_path else None
+        check("Firebase service-account file", bool(cred and cred.exists()), str(cred),
+              "set FIREBASE_CREDENTIALS_PATH (or FIREBASE_CREDENTIALS_JSON) in backend/.env")
     check("Firebase project id + web API key", bool(s.firebase_project_id and s.firebase_web_api_key),
           s.firebase_project_id or "missing", "set FIREBASE_PROJECT_ID and FIREBASE_WEB_API_KEY")
     with guarded("database"):
