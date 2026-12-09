@@ -12,8 +12,10 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 # backend/ folder. .env and relative paths are resolved from here, so commands work
-# no matter which folder you run them from.
-BACKEND_DIR = Path(__file__).resolve().parents[2]
+# no matter which folder you run them from. When the package is installed into
+# site-packages (pip/uv), __file__ is deep inside .venv; fall back to cwd.
+_PKG_DIR = Path(__file__).resolve().parents[2]
+BACKEND_DIR = _PKG_DIR if (_PKG_DIR / "pyproject.toml").exists() else Path.cwd()
 
 
 class Settings(BaseSettings):

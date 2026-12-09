@@ -2,8 +2,7 @@
 .env
 .env.*
 !.env.example
-data/
-**/data/
+
 **/*service-account*.json
 **/*firebase-adminsdk*.json
 secrets/
