@@ -48,7 +48,7 @@ def test_public_ip_allowed_and_local_allowed_in_dev():
 def test_local_targets_default_by_env():
     assert Settings(_env_file=None, app_env="dev").local_targets_allowed
     s = Settings(_env_file=None, app_env="prod", vault_master_key="x",
-                 firebase_project_id="p", firebase_credentials_path="c")
+                 firebase_project_id="p", firebase_credentials_path="c", app_api_key="k")
     assert not s.local_targets_allowed
 
 

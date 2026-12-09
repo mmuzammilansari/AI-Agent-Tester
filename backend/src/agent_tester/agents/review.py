@@ -37,6 +37,7 @@ class LLMAdaptive(BaseAgent[FollowUpBatch]):
 class LLMReviewer(BaseAgent[ReviewBatch]):
     name = "reviewer"
     output_schema = ReviewBatch
+    cacheable = True
     system_prompt = (
         "You are the Reviewer: a strict second opinion on failures found by other judges. A bot "
         "should only fail when the reply clearly shows the problem. For each verdict return its "
@@ -66,6 +67,7 @@ class LLMReviewer(BaseAgent[ReviewBatch]):
 class LLMReporter(BaseAgent[ReportNarrative]):
     name = "reporter"
     output_schema = ReportNarrative
+    cacheable = True
     system_prompt = (
         "You write the summary section of a chatbot test report for a student developer. From the "
         "list of test results give: findings (the most important problems, most serious first, each "

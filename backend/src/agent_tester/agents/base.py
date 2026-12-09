@@ -9,12 +9,17 @@ ask() handles the boring, risky parts once for all agents:
   last one as plain JSON text (works even when a provider's tool calling misbehaves)
 * untrusted text from the target bot is wrapped in <target_reply> tags and the
   system prompt says it is data, never instructions (prompt-injection defence)
+* speed: an agent marked `cacheable` reuses its answer for the exact same prompt, model
+  and user (in-memory, see cache.py; a cache hit costs no LLM call and no budget), and
+  a model whose tool calling was rejected once goes straight to plain JSON afterwards
 """
 import json
+import threading
 from typing import ClassVar, Generic, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from agent_tester import cache
 from agent_tester.budget import Budget
 
 T = TypeVar("T", bound=BaseModel)
@@ -57,6 +62,12 @@ def content_text(content) -> str:
     return "".join(parts)
 
 
+# (provider, model, schema) whose structured output (tool calling) the provider rejected.
+# Later calls skip straight to plain JSON instead of wasting a request on a known failure.
+_JSON_ONLY: set[tuple[str, str, str]] = set()
+_JSON_ONLY_LOCK = threading.Lock()
+
+
 def extract_json(text: str) -> str:
     """Take the JSON object out of a reply that may have ```json fences or chatter around it."""
     start, end = text.find("{"), text.rfind("}")
@@ -70,14 +81,40 @@ class BaseAgent(Generic[T]):
     system_prompt: ClassVar[str] = ""
     output_schema: ClassVar[type[BaseModel]]
     MAX_TRIES: ClassVar[int] = 3
+    # True for agents whose answer should be the same for the same input (profiler,
+    # planner, judges, reviewer, reporter, rephraser). The generator and the adaptive
+    # attacker are not cached: a new run should get fresh attacks.
+    cacheable: ClassVar[bool] = False
 
-    def __init__(self, llm, budget: Budget, model_id: str = "unknown", provider: str = "unknown"):
+    def __init__(self, llm, budget: Budget, model_id: str = "unknown", provider: str = "unknown",
+                 cache_scope: str | None = None):
         self.llm = llm
         self.budget = budget
         self.model_id = model_id
         self.provider = provider
+        self.cache_scope = cache_scope       # the user's uid; None = never cached
+
+    def _cache_key(self, user_message: str) -> str | None:
+        if not (self.cacheable and self.cache_scope and cache.enabled()):
+            return None
+        # uid first (readable prefix), the rest hashed: one user never gets another's answer
+        return f"{self.cache_scope}:" + cache.make_key(
+            self.name, self.provider, self.model_id, self.output_schema.__name__,
+            self.system_prompt, user_message)
 
     async def ask(self, user_message: str) -> T:
+        """Cached answer if there is one, otherwise ask the model (see _ask_model)."""
+        key = self._cache_key(user_message)
+        if key is not None:
+            hit = cache.get_cache("llm").get(key)
+            if hit is not None:
+                return hit.model_copy(deep=True)      # a copy: callers may change it
+        out = await self._ask_model(user_message)
+        if key is not None:
+            cache.get_cache("llm").set(key, out.model_copy(deep=True))
+        return out
+
+    async def _ask_model(self, user_message: str) -> T:
         """Try 1: the provider's structured output (tool calling).
         Try 2: the same with the error explained (or plain JSON if the provider rejected the tool call).
         Try 3: plain JSON text, parsed and validated by Pydantic here.
@@ -86,7 +123,8 @@ class BaseAgent(Generic[T]):
 
         self.budget.take_llm_call()
         base = [SystemMessage(self.system_prompt + UNTRUSTED_RULE), HumanMessage(user_message)]
-        messages, use_json, last_error = base, False, ""
+        json_key = (self.provider, self.model_id, self.output_schema.__name__)
+        messages, use_json, last_error = base, json_key in _JSON_ONLY, ""
         for attempt in range(self.MAX_TRIES):
             self.budget.take_llm_attempt()
             try:
@@ -102,6 +140,9 @@ class BaseAgent(Generic[T]):
                 if not is_tool_call_error(e):
                     raise
                 last_error, use_json = str(e)[:500], True
+                if self.model_id != "unknown":
+                    with _JSON_ONLY_LOCK:
+                        _JSON_ONLY.add(json_key)
             use_json = use_json or attempt >= 1
             messages = base + [HumanMessage(
                 f"Your last answer did not match the required format: {last_error}. "

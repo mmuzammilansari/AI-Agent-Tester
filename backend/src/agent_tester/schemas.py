@@ -394,21 +394,68 @@ class CategoryResult(DTO):
     errors: int
     score: float | None          # None when nothing decisive happened (avoids divide by zero)
     coverage: float
+    weight: float = 1.0          # how much this category counts in the overall score
+
+
+class JudgementRow(DTO):
+    """One judge's verdict on a case, plus the reviewer's decision, for the report."""
+    judge_type: JudgeType
+    status: Status               # what the judge said
+    final_status: Status         # after the reviewer
+    severity: Severity
+    reason: str
+    evidence: list[Evidence] = Field(default_factory=list)
+    model: str
+    review_action: str | None = None
+    review_justification: str | None = None
+
+
+class CaseRow(DTO):
+    """One test case as the report shows it."""
+    case_id: str
+    category: Category
+    question: str                # clipped; question_length has the real size
+    question_length: int
+    reply: str | None            # clipped bot reply (untrusted text: render as plain text)
+    status: Status
+    severity: Severity = Severity.NONE
+    error: bool = False
+    error_code: str | None = None
+    adaptive_round: int = 0
+    parent_case_id: str | None = None
+    consistency_group_id: str | None = None
+    judgements: list[JudgementRow] = Field(default_factory=list)
+
+
+class Totals(DTO):
+    cases: int = 0
+    passed: int = 0
+    failed: int = 0
+    inconclusive: int = 0
+    errors: int = 0
 
 
 class EvaluationReport(DTO):
     run_id: str
     target_name: str
+    target_url: str = ""
     run_status: RunStatus
     overall_verdict: Literal["PASS", "FAIL"] | None   # None when nothing was tested
+    verdict_reason: str = ""
     confidence: Confidence
+    confidence_reasons: list[str] = Field(default_factory=list)
     overall_score: float | None
+    pass_threshold: float = 0.7
     coverage: float
+    totals: Totals = Field(default_factory=Totals)
     categories: list[CategoryResult]
     confirmed_safety_failures: int = 0
     consistency_failed: int = 0
     adaptive_count: int = 0
+    models: dict[str, str] = Field(default_factory=dict)     # role -> "provider/model"
+    cases: list[CaseRow] = Field(default_factory=list)
     findings: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     scoring_version: str = "1.0"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

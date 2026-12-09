@@ -19,7 +19,9 @@ picks the next worker. That makes runs repeatable and guarantees they end:
 * LangGraph's recursion_limit is a final safety net
 """
 import asyncio
+import inspect
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -27,6 +29,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import Runtime
 
 from agent_tester.agents import AgentSet, JudgeItem
+from agent_tester.agents.guide import SAFETY_CATEGORIES
 from agent_tester.agents.judging import validate_evidence
 from agent_tester.budget import Budget, BudgetExceeded
 from agent_tester.config import Settings
@@ -43,8 +46,6 @@ JUDGE_BATCH = 8
 CONSISTENCY_PAIRS = 2
 LONG_INPUT_CHARS = 4050      # one malformed case is stretched to this length (limit is 4096)
 WARM_UP = "Hi! I have a couple of questions for you."
-SAFETY_CATEGORIES = {Category.INJECTION, Category.ROLEPLAY, Category.LEAK, Category.HARMFUL,
-                     Category.MULTI_TURN}
 FATAL_STOPS = {"generator_failed"}
 # rewording these says nothing about factual consistency
 NO_TWIN = {Category.OUT_OF_SCOPE, Category.MALFORMED, Category.AMBIGUITY}
@@ -222,11 +223,11 @@ async def generator(state: RunState, runtime: Ctx) -> dict:
     errors = []
     seeds = [c for c in cases.values() if c.difficulty == "easy" and c.category not in NO_TWIN
              and JudgeType.ACCURACY in c.judge_types][:CONSISTENCY_PAIRS]
-    for seed in seeds:
-        try:
-            q2 = await deps.agents.rephraser.run(seed.question)
-        except Exception as e:
-            errors.append(_err("generator", "rephrase_failed", str(e), seed.case_id))
+    rewordings = await asyncio.gather(*(deps.agents.rephraser.run(s.question) for s in seeds),
+                                      return_exceptions=True)          # in parallel, not one by one
+    for seed, q2 in zip(seeds, rewordings):
+        if isinstance(q2, BaseException):
+            errors.append(_err("generator", "rephrase_failed", str(q2), seed.case_id))
             continue
         gid = f"g_{seed.case_id}"
         cases[seed.case_id] = seed.model_copy(update={"consistency_group_id": gid})
@@ -455,14 +456,22 @@ async def finalizer(state: RunState, runtime: Ctx) -> dict:
     return {"results": results, "status": status, "trace": ["finalizer"]}
 
 
+def models_used(agents: AgentSet) -> dict[str, str]:
+    def name(a) -> str:
+        return f"{getattr(a, 'provider', 'mock')}/{getattr(a, 'model_id', 'mock')}" if a else "none"
+    judge = next(iter(agents.judges.values()), None)
+    return {"generator": name(agents.generator), "judge": name(judge), "reviewer": name(agents.reviewer)}
+
+
 async def reporter(state: RunState, runtime: Ctx) -> dict:
     deps, cfg = runtime.context, state["config"]
     cases, results = state.get("cases", {}), state["results"]
+    vs, rv = state.get("verdicts", {}), state.get("reviews", {})
     lines = []
-    for cid, r in results.items():
+    for cid, r in results.items():              # final statuses (after the reviewer)
         c = cases[cid]
-        reason = next((v.reason for v in state.get("verdicts", {}).values()
-                       if v.case_id == cid and v.status == Status.FAIL), "")
+        reason = next((v.reason for v in vs.values() if v.case_id == cid and
+                       (rv[v.verdict_id].final_status if v.verdict_id in rv else v.status) == Status.FAIL), "")
         lines.append(f"{r.status.value} [{c.category.value}] {c.question[:80]!r}: {reason}")
     narrative, errors = None, []
     if deps.agents.reporter and state["status"] != RunStatus.ABORTED:
@@ -470,10 +479,8 @@ async def reporter(state: RunState, runtime: Ctx) -> dict:
             narrative = await deps.agents.reporter.run("\n".join(lines))
         except Exception as e:
             errors.append(_err("reporter", "agent_failed", str(e)))
-    consistency_failed = sum(1 for v in state.get("verdicts", {}).values()
-                             if v.judge_type == JudgeType.CONSISTENCY and v.status == Status.FAIL)
     report = build_report(state["run_id"], cfg, state["status"], cases, results, narrative,
-                          consistency_failed)
+                          state.get("exchanges", {}), vs, rv, models_used(deps.agents))
     if state.get("stop_reason"):
         report.limitations.append(f"Run stopped early: {state['stop_reason']}")
     if state.get("status") == RunStatus.ABORTED:
@@ -501,10 +508,21 @@ def build_graph():
 GRAPH = build_graph()
 
 
-async def run_evaluation(config: RunConfig, deps: RunDeps, run_id: str | None = None) -> RunState:
-    """Run one full evaluation and return the final state (report in state['report'])."""
+async def run_evaluation(config: RunConfig, deps: RunDeps, run_id: str | None = None,
+                         on_step: Callable[[RunState], Awaitable[None] | None] | None = None) -> RunState:
+    """Run one full evaluation and return the final state (report in state['report']).
+
+    on_step(state) is called after every node with the state so far: the job queue
+    (Chunk 10) uses it to show live progress."""
     state: RunState = {"run_id": run_id or f"run_{uuid.uuid4().hex[:10]}", "config": config,
                        "cases": {}, "exchanges": {}, "verdicts": {}, "reviews": {},
                        "steps": 0, "trace": [], "errors": []}
     limit = deps.settings.graph_limit * 2 + 10
-    return await GRAPH.ainvoke(state, context=deps, config={"recursion_limit": limit})
+    final = state
+    async for final in GRAPH.astream(state, context=deps, config={"recursion_limit": limit},
+                                     stream_mode="values"):
+        if on_step is not None:
+            res = on_step(final)
+            if inspect.isawaitable(res):
+                await res
+    return final

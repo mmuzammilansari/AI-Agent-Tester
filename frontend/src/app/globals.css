@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+/*
+  Design tokens: Happy Hues palette 10 ("Autonomous Robotics Laboratory").
+  Raw palette values live here once; everything else uses the Tailwind names below
+  (bg-lab-deep, text-mist, bg-amber, ...). Derived tones are mixes of palette colours,
+  each checked for WCAG AA contrast against the surface it sits on (docs/frontend-3d.md).
+*/
+:root {
+  --lab-base: #004643;       /* primary background */
+  --lab-deep: #001e1d;       /* deep background */
+  --lab-panel: #00302e;      /* derived: between deep and base */
+  --lab-raised: #0a3a38;     /* derived: raised panel */
+  --lab-ink: #fffffe;        /* primary text */
+  --lab-mist: #abd1c6;       /* secondary text, PASS accents */
+  --lab-faint: #7fa89c;      /* derived: tertiary text (6.6:1 on deep) */
+  --lab-amber: #f9bc60;      /* primary action, active process */
+  --lab-amber-ink: #001e1d;  /* text on amber */
+  --lab-paper: #e8e4e6;      /* light surface */
+  --lab-paper-ink: #0f3433;  /* text on paper */
+  --lab-paper-muted: #2e6b5e;/* derived: secondary text on paper (4.9:1) */
+  --lab-danger: #e16162;     /* failure fills and icons */
+  --lab-danger-text: #f2a1a1;/* derived: failure text on teal (5.3:1) */
+  --lab-paper-danger: #a33536;/* derived: failure text on paper */
+  --lab-line: rgb(171 209 198 / 0.16);
+  --lab-line-strong: rgb(171 209 198 / 0.32);
+}
+
+@theme inline {
+  --font-display: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+
+  --color-lab: var(--lab-base);
+  --color-lab-deep: var(--lab-deep);
+  --color-lab-panel: var(--lab-panel);
+  --color-lab-raised: var(--lab-raised);
+  --color-ink: var(--lab-ink);
+  --color-mist: var(--lab-mist);
+  --color-faint: var(--lab-faint);
+  --color-amber: var(--lab-amber);
+  --color-amber-ink: var(--lab-amber-ink);
+  --color-paper: var(--lab-paper);
+  --color-paper-ink: var(--lab-paper-ink);
+  --color-paper-muted: var(--lab-paper-muted);
+  --color-danger: var(--lab-danger);
+  --color-danger-text: var(--lab-danger-text);
+  --color-paper-danger: var(--lab-paper-danger);
+  --color-line: var(--lab-line);
+  --color-line-strong: var(--lab-line-strong);
+
+  --radius-tile: 0.375rem;   /* restrained corners: machined, not bubbly */
+  --radius-panel: 0.625rem;
+  --shadow-plate: 0 1px 0 rgb(255 255 254 / 0.04) inset, 0 18px 40px -24px rgb(0 0 0 / 0.7);
+  --shadow-paper: 0 30px 60px -30px rgb(0 30 29 / 0.55);
+  --ease-lab: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html { background: var(--lab-deep); color-scheme: dark; }
+body { background: var(--lab-deep); color: var(--lab-ink); }
+
+/* Visible focus everywhere, in amber, never removed. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--lab-amber);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection { background: var(--lab-amber); color: var(--lab-amber-ink); }
+
+/* Blueprint grid used behind 3D placeholders and section backdrops. */
+.lab-grid {
+  background-image:
+    linear-gradient(var(--lab-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--lab-line) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Hairline "machined" panel edge */
+.plate {
+  background: var(--lab-panel);
+  border: 1px solid var(--lab-line);
+  box-shadow: var(--shadow-plate);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+input[type="range"] { accent-color: var(--lab-amber); }
+
+dialog::backdrop { background: rgb(0 30 29 / 0.72); backdrop-filter: blur(2px); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  html, body { background: #fff; color: #0f3433; }
+  .no-print { display: none !important; }
+}
+
+@keyframes lab-dash { to { stroke-dashoffset: -1.2; } }
+.lab-dash { stroke-dasharray: 0.3 0.3; animation: lab-dash 0.9s linear infinite; }

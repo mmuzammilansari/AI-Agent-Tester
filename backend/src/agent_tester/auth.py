@@ -10,6 +10,7 @@ Firebase answers "who is this?". Our code answers "what may they touch?" by
 scoping every query to that uid (see db.py and require_owner below).
 """
 import json
+import threading
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -27,6 +28,10 @@ class AuthUser(BaseModel):
     email_verified: bool = False
     name: str | None = None
     provider: str | None = None        # google.com, github.com, password, custom
+    is_admin: bool = False             # from ADMIN_EMAILS / ADMIN_UIDS in backend/.env
+
+
+ADMIN_TRUSTED_PROVIDERS = {"google.com", "github.com"}
 
 
 class TokenVerifier(Protocol):
@@ -61,13 +66,14 @@ class FirebaseVerifier:
                 f"Service account is for project '{key_project}', "
                 f"but FIREBASE_PROJECT_ID is '{settings.firebase_project_id}'")
 
-        try:
-            self.app = firebase_admin.get_app()
-        except ValueError:  # not initialized yet
-            self.app = firebase_admin.initialize_app(
-                credentials.Certificate(str(cred_path)),
-                {"projectId": settings.firebase_project_id},
-            )
+        with _init_lock:        # the website sends several requests at once on first load
+            try:
+                self.app = firebase_admin.get_app()
+            except ValueError:  # not initialized yet
+                self.app = firebase_admin.initialize_app(
+                    credentials.Certificate(str(cred_path)),
+                    {"projectId": settings.firebase_project_id},
+                )
 
     def verify(self, token: str) -> dict[str, Any]:
         from firebase_admin import auth
@@ -76,10 +82,25 @@ class FirebaseVerifier:
         return auth.verify_id_token(token, app=self.app, clock_skew_seconds=10)
 
 
+_init_lock = threading.Lock()
+
+
 @lru_cache
-def get_verifier() -> TokenVerifier:
-    """FastAPI dependency. Built once, on the first request that needs it."""
+def _build_verifier() -> TokenVerifier:
     return FirebaseVerifier(get_settings())
+
+
+def get_verifier() -> TokenVerifier:
+    """FastAPI dependency. Built once, on the first request that needs it.
+    The lock matters: FastAPI runs this in worker threads, and lru_cache alone lets
+    two first requests build it at the same time (firebase_admin then fails with
+    "The default Firebase app already exists")."""
+    with _verifier_lock:
+        return _build_verifier()
+
+
+get_verifier.cache_clear = _build_verifier.cache_clear       # type: ignore[attr-defined]
+_verifier_lock = threading.Lock()
 
 
 _bearer = HTTPBearer(auto_error=False)
@@ -107,6 +128,11 @@ def claims_to_user(claims: dict[str, Any], settings: Settings) -> AuthUser:
     # by the provider (GitHub accounts often show email_verified=false in Firebase).
     if provider in settings.require_verified_email_for and not user.email_verified:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Please verify your email first")
+    # Admin by uid, or by an email that Google/GitHub (or Firebase verification) vouches for.
+    # An unverified email/password account can't claim an admin's email.
+    email_trusted = user.email_verified or provider in ADMIN_TRUSTED_PROVIDERS
+    user.is_admin = uid in settings.admin_uids or bool(
+        user.email and email_trusted and user.email.lower() in settings.admin_emails)
     return user
 
 
@@ -139,7 +165,28 @@ def get_current_user(
         if settings.app_env == "dev" and creds.credentials[:20] not in msg:
             detail += f": {msg[:200]}"
         raise _unauthorized(detail) from None
-    return claims_to_user(claims, settings)
+    user = claims_to_user(claims, settings)
+    if not user.is_admin and _is_blocked(settings, user.uid):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Your account has been blocked by an admin")
+    return user
+
+
+def _is_blocked(settings: Settings, uid: str) -> bool:
+    """One tiny indexed lookup per request. No database yet (first start, tests) = not blocked."""
+    import sqlite3
+    try:
+        with sqlite3.connect(settings.db_path) as conn:
+            row = conn.execute("SELECT disabled FROM users WHERE uid = ?", (uid,)).fetchone()
+        return bool(row and row[0])
+    except sqlite3.Error:
+        return False
+
+
+def require_admin(user: AuthUser = Depends(get_current_user)) -> AuthUser:
+    """Admin-only endpoints. Admins are listed in ADMIN_EMAILS / ADMIN_UIDS in backend/.env."""
+    if not user.is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admins only")
+    return user
 
 
 def require_owner(resource_uid: str, user: AuthUser) -> None:

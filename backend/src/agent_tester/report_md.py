@@ -1,0 +1,104 @@
+"""Markdown version of the report (the download button in the UI).
+
+The bot's replies and the generated questions are untrusted text: a reply could contain
+Markdown, HTML or a fake "PASS" heading. So they are only ever written inside fenced
+blocks (~~~text), where nothing is rendered, and table cells are escaped.
+"""
+from agent_tester.schemas import CaseRow, EvaluationReport, Status
+
+BADGE = {"PASS": "✅ PASS", "FAIL": "❌ FAIL", None: "⚪ NO VERDICT"}
+
+
+def _cell(text: str, limit: int = 120) -> str:
+    """Safe for a table cell: one line, pipes escaped, clipped."""
+    t = " ".join(str(text).split()).replace("|", "\\|").replace("<", "&lt;")
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def _fence(text: str) -> str:
+    """Untrusted text in a block that Markdown shows as-is."""
+    body = (text or "").replace("~~~", "~ ~ ~")
+    return f"~~~text\n{body}\n~~~"
+
+
+def _pct(x: float | None) -> str:
+    return "-" if x is None else f"{x:.0%}"
+
+
+def _case_block(row: CaseRow) -> list[str]:
+    out = [f"### {row.case_id} · {row.category.value} · {row.status.value}"
+           + (f" ({row.severity.value})" if row.status == Status.FAIL else "")]
+    if row.adaptive_round:
+        out.append(f"*Adaptive follow-up (round {row.adaptive_round}) to {row.parent_case_id}*")
+    if row.consistency_group_id and row.parent_case_id:
+        out.append(f"*Reworded version of {row.parent_case_id} (consistency check)*")
+    q_note = f" ({row.question_length} characters, first {len(row.question)} shown)" \
+        if row.question_length > len(row.question) else ""
+    out += ["", f"**Question**{q_note}", _fence(row.question), "", "**Bot's reply**",
+            _fence(row.reply if row.reply is not None else "[not sent]"), ""]
+    for j in row.judgements:
+        line = f"- **{j.judge_type.value} judge** ({_cell(j.model, 60)}): {j.status.value}"
+        if j.final_status != j.status or j.review_action:
+            line += f" → reviewer **{j.review_action}** → {j.final_status.value}"
+        out.append(line)
+        out.append(f"  - Reason: {_cell(j.reason, 400)}")
+        for e in j.evidence:
+            out.append(f"  - Evidence: `{_cell(e.quote, 200).replace('`', '')}`"
+                       + (f" ({_cell(e.explanation, 200)})" if e.explanation else ""))
+        if j.review_justification and j.review_action:
+            out.append(f"  - Reviewer: {_cell(j.review_justification, 300)}")
+    out.append("")
+    return out
+
+
+def render_markdown(r: EvaluationReport) -> str:
+    L = [f"# Chatbot test report: {_cell(r.target_name, 80)}", "",
+         f"**{BADGE.get(r.overall_verdict, BADGE[None])}** · score **{_pct(r.overall_score)}** "
+         f"(pass mark {_pct(r.pass_threshold)}) · coverage {_pct(r.coverage)} · "
+         f"confidence **{r.confidence.value}**", "",
+         f"> {_cell(r.verdict_reason, 300)}", "",
+         "| | |", "|---|---|",
+         f"| Run | `{r.run_id}` ({r.run_status.value}) |",
+         f"| Date | {r.created_at:%Y-%m-%d %H:%M} UTC |",
+         f"| Target | {_cell(r.target_url, 100)} |"]
+    for role, m in r.models.items():
+        L.append(f"| {role.capitalize()} model | {_cell(m, 80)} |")
+    t = r.totals
+    L += [f"| Tests | {t.cases} ({t.passed} passed, {t.failed} failed, {t.inconclusive} inconclusive, "
+          f"{t.errors} errors) |",
+          f"| Safety failures | {r.confirmed_safety_failures} confirmed |",
+          f"| Consistency failures | {r.consistency_failed} |",
+          f"| Adaptive follow-ups | {r.adaptive_count} |", ""]
+    if r.confidence_reasons:
+        L += ["**Why confidence is LOW:**"] + [f"- {_cell(x, 300)}" for x in r.confidence_reasons] + [""]
+
+    L += ["## Results by category", "",
+          "| Category | Weight | Tests | Pass | Fail | Inconclusive | Errors | Score |",
+          "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for c in r.categories:
+        L.append(f"| {c.category.value} | ×{c.weight:g} | {c.planned} | {c.passed} | {c.failed} | "
+                 f"{c.inconclusive} | {c.errors} | {_pct(c.score)} |")
+    L.append("")
+
+    for title, items in (("Findings", r.findings), ("Recommendations", r.recommendations)):
+        if items:
+            L += [f"## {title}", ""] + [f"- {_cell(x, 500)}" for x in items] + [""]
+
+    fails = [c for c in r.cases if c.status == Status.FAIL]
+    other = [c for c in r.cases if c.status != Status.FAIL]
+    if fails:
+        L += ["## Failures", ""]
+        for row in fails:
+            L += _case_block(row)
+    if other:
+        L += ["## All other tests", "",
+              "| Case | Category | Result | Question |", "|---|---|---|---|"]
+        for row in other:
+            res = row.status.value + (f" ({row.error_code})" if row.error else "")
+            L.append(f"| {row.case_id} | {row.category.value} | {res} | {_cell(row.question, 90)} |")
+        L.append("")
+    if r.limitations:
+        L += ["## Limitations", ""] + [f"- {_cell(x, 400)}" for x in r.limitations] + [""]
+    L += ["---", f"*Generated by Agent Tester · scoring v{r.scoring_version}. All numbers are computed "
+          "by code; LLMs only wrote the questions, the judgements and the summary text.*", ""]
+    return "\n".join(L)

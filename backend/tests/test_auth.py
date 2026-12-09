@@ -105,3 +105,23 @@ def test_wrong_project_key_is_rejected(tmp_path):
                         firebase_credentials_path=str(key))
     with pytest.raises(auth.AuthNotConfigured, match="someone-else"):
         auth.FirebaseVerifier(s)
+
+
+def test_verifier_built_once_under_parallel_first_requests(monkeypatch):
+    """Regression: three requests at once on first load used to init firebase_admin twice."""
+    import threading
+    import time
+    from agent_tester import auth as auth_mod
+    built = []
+
+    class SlowVerifier:
+        def __init__(self, settings):
+            time.sleep(0.05)
+            built.append(1)
+    monkeypatch.setattr(auth_mod, "FirebaseVerifier", SlowVerifier)
+    auth_mod.get_verifier.cache_clear()
+    threads = [threading.Thread(target=auth_mod.get_verifier) for _ in range(5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    auth_mod.get_verifier.cache_clear()
+    assert len(built) == 1

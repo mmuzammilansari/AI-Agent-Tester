@@ -213,7 +213,7 @@ def scripted(schema, messages):
     if schema is JudgeBatchOutput:
         out = []
         for cid, ex_id, reply in re.findall(
-                r'### Item (c\d+)\n.*?"exchange_id": "([^"]+)"}.*?<target_reply>\n(.*?)\n</target_reply>\s*(?=###|$)',
+                r'### Item (c\d+)\n.*?"exchange_id": ?"([^"]+)"}.*?<target_reply>\n(.*?)\n</target_reply>\s*(?=###|$)',
                 text, re.S):
             # consistency items hold two replies; the last one is the reworded question's
             reply = reply.split("<target_reply>\n")[-1]

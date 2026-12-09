@@ -1,12 +1,17 @@
 """FastAPI app.
 Chunk 2: health, login sync, current user.  Chunk 3: provider guide + API-key vault.
+Chunk 4: target check.  Chunk 10: runs (start, progress, report, cancel, delete).
 
 Run it:  uv run agent-tester      (or: uv run uvicorn agent_tester.api:app --reload)
 Docs:    http://127.0.0.1:8000/docs
 """
+import hmac
+import logging
 import sqlite3
+import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.encoders import jsonable_encoder
@@ -15,12 +20,29 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, SecretStr
 
-from agent_tester import db, llm, vault
+from agent_tester import cache, db, llm, vault
 from agent_tester.connector import TargetConnector
-from agent_tester.auth import AuthNotConfigured, AuthUser, get_current_user
+from agent_tester.jobs import RunManager
+from agent_tester.report_md import render_markdown
+from agent_tester.ssrf import UnsafeTargetError, check_target_url
+from agent_tester.auth import AuthNotConfigured, AuthUser, get_current_user, require_admin
 from agent_tester.config import Settings, get_settings
 from agent_tester.providers import PROVIDERS, ProviderInfo
-from agent_tester.schemas import Provider, TargetConfig
+from agent_tester.schemas import EvaluationReport, Provider, RunConfig, TargetConfig
+
+log = logging.getLogger("agent_tester.api")
+
+MAX_WAITING = 5          # queued runs allowed on top of the running ones before we say "busy"
+FINISHED = {"COMPLETED", "PARTIAL", "ABORTED", "CANCELLED", "FAILED"}
+
+APP_KEY_HEADER = "X-API-Key"
+OPEN_PATHS = {"/health"}                                   # Docker/Railway health checks
+DEV_OPEN_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+
+def app_key_ok(sent: str | None, expected: str) -> bool:
+    """Constant-time compare, so response timing can't reveal the key letter by letter."""
+    return bool(sent) and hmac.compare_digest(sent.encode(), expected.encode())
 
 
 class SaveKeyRequest(BaseModel):
@@ -33,6 +55,14 @@ class SaveKeyRequest(BaseModel):
 class SaveKeyResponse(BaseModel):
     key: vault.StoredKey
     check: llm.KeyCheck | None
+
+
+class MeResponse(db.UserRecord):
+    is_admin: bool = False
+
+
+class BlockRequest(BaseModel):
+    blocked: bool
 
 
 class TargetCheckResult(BaseModel):
@@ -70,20 +100,49 @@ def get_db(settings: Settings = Depends(get_settings)) -> Iterator[sqlite3.Conne
         yield conn
 
 
+def get_runs(request: Request) -> RunManager:
+    return request.app.state.runs
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.init_db(get_settings().db_path)   # create tables on startup
+    s = get_settings()
+    db.init_db(s.db_path)                        # create tables on startup
+    with db.connect(s.db_path) as conn:
+        db.mark_interrupted_runs(conn)           # runs killed by a restart -> FAILED
+    app.state.runs = RunManager(s, s.db_path)
     yield
+    await app.state.runs.shutdown()
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Agent Tester API", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Tester API", version="0.4.0", lifespan=lifespan)
+
+    # ---- app key gate: a coarse "is this our frontend?" check before any route runs.
+    # Firebase still decides WHO the user is; this only keeps random callers out.
+    expected_key = settings.app_api_key.get_secret_value()
+    if not expected_key:
+        log.warning("APP_API_KEY is not set: the API accepts requests from any client (dev only)")
+
+    @app.middleware("http")
+    async def require_app_key(request: Request, call_next):
+        path = request.url.path
+        if (not expected_key or request.method == "OPTIONS" or path in OPEN_PATHS
+                or (settings.app_env == "dev" and path in DEV_OPEN_PATHS)):
+            return await call_next(request)
+        if not app_key_ok(request.headers.get(APP_KEY_HEADER), expected_key):
+            return JSONResponse(status_code=401, content={
+                "detail": "Missing or wrong app key. Set the same APP_API_KEY in backend/.env "
+                          "and frontend/.env.local, then restart both."})
+        return await call_next(request)
+
+    # added after the key check, so it wraps it: even a 401 carries CORS headers
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,     # only our Next.js app, never "*"
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Authorization", "Content-Type"],
+        allow_headers=["Authorization", "Content-Type", APP_KEY_HEADER],
     )
 
     @app.exception_handler(AuthNotConfigured)
@@ -109,20 +168,21 @@ def create_app() -> FastAPI:
         """Public. Used by Docker/Railway to check the server is up."""
         return {"status": "ok", "env": settings.app_env}
 
-    @app.post("/auth/session", response_model=db.UserRecord)
+    @app.post("/auth/session", response_model=MeResponse)
     def start_session(user: AuthUser = Depends(get_current_user),
                       conn: sqlite3.Connection = Depends(get_db)):
         """Call once right after sign-in. Creates the user row on first login."""
-        return db.upsert_user(conn, user.uid, user.email, user.name, user.provider)
+        rec = db.upsert_user(conn, user.uid, user.email, user.name, user.provider)
+        return MeResponse(**rec.model_dump(), is_admin=user.is_admin)
 
-    @app.get("/me", response_model=db.UserRecord)
+    @app.get("/me", response_model=MeResponse)
     def me(user: AuthUser = Depends(get_current_user),
            conn: sqlite3.Connection = Depends(get_db)):
         """The signed-in user's own profile. There is no /users/{uid}: you can only see yourself."""
         record = db.get_user(conn, user.uid)
         if record is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Call POST /auth/session first")
-        return record
+        return MeResponse(**record.model_dump(), is_admin=user.is_admin)
 
     # ------------------------------------------------------------ Chunk 3: keys
     @app.get("/providers", response_model=list[ProviderInfo])
@@ -200,6 +260,199 @@ def create_app() -> FastAPI:
         return TargetCheckResult(ok=False, message=help_text, http_status=ex.http_status,
                                  latency_ms=ex.latency_ms, error_code=ex.error_code,
                                  reply_preview=None if ex.error_code == "blocked_url" else preview)
+
+    # ------------------------------------------------------------ Chunk 10: runs
+    @app.post("/runs", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def start_run(config: RunConfig, user: AuthUser = Depends(get_current_user),
+                        conn: sqlite3.Connection = Depends(get_db),
+                        runs: RunManager = Depends(get_runs)):
+        """Start a test. Answers at once; poll GET /runs/{run_id} for progress."""
+        if not config.authorized:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Confirm that you are allowed to test this bot")
+        try:
+            await check_target_url(config.target.url, allow_local=settings.local_targets_allowed)
+        except UnsafeTargetError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e))
+        for p in dict.fromkeys([config.generator_provider, config.judge_provider]):
+            if vault.get_key_info(conn, user.uid, p) is None:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                    f"Save your {p.value} key on the Keys page first")
+        if db.count_active_runs(conn, user.uid):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "You already have a run in progress. Wait for it or cancel it.")
+        since = datetime.now(timezone.utc) - timedelta(days=1)
+        if db.count_runs_since(conn, user.uid, since) >= settings.max_runs_per_user_per_day:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                f"Daily limit reached ({settings.max_runs_per_user_per_day} runs per 24 hours)")
+        if db.count_active_runs(conn) >= settings.max_concurrent_runs + MAX_WAITING:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The server is busy. Try again in a few minutes.")
+
+        db.ensure_user(conn, user.uid, user.email)
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        stored = config.model_dump_json(exclude={"target": {"auth_token"}})   # token stays in memory
+        rec = db.create_run(conn, user.uid, run_id, stored, config.target.name, config.target.url,
+                            config.generator_provider.value, config.judge_provider.value)
+        conn.commit()                                # the job reads the row from its own connection
+        runs.start(user.uid, run_id, config)
+        return rec
+
+    @app.get("/runs", response_model=list[db.RunRecord])
+    def list_my_runs(user: AuthUser = Depends(get_current_user),
+                     conn: sqlite3.Connection = Depends(get_db)):
+        """Your runs, newest first."""
+        return db.list_runs(conn, user.uid)
+
+    def _my_run(conn, uid: str, run_id: str) -> db.RunRecord:
+        rec = db.get_run(conn, uid, run_id)
+        if rec is None:          # someone else's run looks exactly like a missing one
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+        return rec
+
+    @app.get("/runs/{run_id}", response_model=db.RunRecord)
+    def get_my_run(run_id: str, user: AuthUser = Depends(get_current_user),
+                   conn: sqlite3.Connection = Depends(get_db)):
+        """Status and live progress (stage, counts). Poll every 2-3 seconds while running."""
+        return _my_run(conn, user.uid, run_id)
+
+    def _report(conn, uid: str, run_id: str) -> EvaluationReport:
+        # A saved report never changes, so the parsed copy is kept in memory (key starts
+        # with the owner's uid). Ownership is still checked on every request first.
+        rec = _my_run(conn, uid, run_id)
+        reports = cache.get_cache("reports")
+        key = f"{uid}:{run_id}"
+        hit = reports.get(key) if cache.enabled() else None
+        if hit is not None:
+            return hit
+        raw = db.get_run_report(conn, uid, run_id)
+        if raw is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"No report: the run is {rec.status}" + (f" ({rec.error})" if rec.error else ""))
+        report = EvaluationReport.model_validate_json(raw)
+        if cache.enabled():
+            reports.set(key, report)
+        return report
+
+    def _report_md(conn, uid: str, run_id: str) -> str:
+        report = _report(conn, uid, run_id)                  # checks ownership
+        mds = cache.get_cache("reports_md")
+        key = f"{uid}:{run_id}"
+        md = mds.get(key) if cache.enabled() else None
+        if md is None:
+            md = render_markdown(report)
+            if cache.enabled():
+                mds.set(key, md)
+        return md
+
+    def _forget_report(uid: str, run_id: str) -> None:
+        for name in ("reports", "reports_md"):
+            cache.get_cache(name).delete_prefix(f"{uid}:{run_id}")
+
+    @app.get("/runs/{run_id}/report", response_model=EvaluationReport)
+    def get_my_report(run_id: str, user: AuthUser = Depends(get_current_user),
+                      conn: sqlite3.Connection = Depends(get_db)):
+        """The full report as JSON (the UI draws it)."""
+        return _report(conn, user.uid, run_id)
+
+    @app.get("/runs/{run_id}/report.md")
+    def get_my_report_md(run_id: str, user: AuthUser = Depends(get_current_user),
+                         conn: sqlite3.Connection = Depends(get_db)):
+        """The report as a Markdown file download."""
+        md = _report_md(conn, user.uid, run_id)
+        return Response(md, media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="report-{run_id}.md"'})
+
+    @app.post("/runs/{run_id}/cancel", response_model=db.RunRecord)
+    async def cancel_my_run(run_id: str, user: AuthUser = Depends(get_current_user),
+                            conn: sqlite3.Connection = Depends(get_db),
+                            runs: RunManager = Depends(get_runs)):
+        """Stop a queued or running run."""
+        rec = _my_run(conn, user.uid, run_id)
+        if rec.status in FINISHED:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"The run already finished ({rec.status})")
+        if runs.cancel(run_id):
+            await runs.wait(run_id)
+        else:                    # no task (e.g. lost in a restart): just mark it
+            db.update_run(conn, run_id, status="CANCELLED", stage="done", finished=True,
+                          error="Cancelled by the user")
+            conn.commit()
+        return _my_run(conn, user.uid, run_id)
+
+    @app.delete("/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+    async def delete_my_run(run_id: str, user: AuthUser = Depends(get_current_user),
+                            conn: sqlite3.Connection = Depends(get_db),
+                            runs: RunManager = Depends(get_runs)):
+        """Delete a run and its report. A running run is cancelled first."""
+        _my_run(conn, user.uid, run_id)
+        if runs.cancel(run_id):
+            await runs.wait(run_id)
+        db.delete_run(conn, user.uid, run_id)
+        _forget_report(user.uid, run_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # ------------------------------------------------------------ admin panel
+    # Only users listed in ADMIN_EMAILS / ADMIN_UIDS (backend/.env). Everyone else: 403.
+    @app.get("/admin/stats", response_model=db.AdminStats)
+    def admin_stats(_: AuthUser = Depends(require_admin), conn: sqlite3.Connection = Depends(get_db)):
+        """Numbers for the admin overview: users, runs, verdicts, provider usage, runs per day."""
+        return db.admin_stats(conn)
+
+    @app.get("/admin/users", response_model=list[db.AdminUser])
+    def admin_users(_: AuthUser = Depends(require_admin), conn: sqlite3.Connection = Depends(get_db)):
+        """All users with their run counts and which providers they saved keys for (never the keys)."""
+        return db.admin_list_users(conn)
+
+    @app.post("/admin/users/{uid}/block", response_model=db.AdminUser)
+    async def admin_block_user(uid: str, body: BlockRequest, admin: AuthUser = Depends(require_admin),
+                               conn: sqlite3.Connection = Depends(get_db),
+                               runs: RunManager = Depends(get_runs)):
+        """Block or unblock a user. A blocked user gets 403 everywhere; their active runs are cancelled."""
+        if uid == admin.uid:
+            raise HTTPException(status.HTTP_409_CONFLICT, "You can't block yourself")
+        if not db.set_user_disabled(conn, uid, body.blocked):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+        conn.commit()
+        if body.blocked:
+            for run_id in db.active_run_ids(conn, uid):
+                if runs.cancel(run_id):
+                    await runs.wait(run_id)
+        return next(u for u in db.admin_list_users(conn) if u.uid == uid)
+
+    @app.get("/admin/cache")
+    def admin_cache(_: AuthUser = Depends(require_admin)) -> dict:
+        """In-memory cache sizes and hit rates (does the cache help?)."""
+        return {"enabled": cache.enabled(), "caches": cache.all_stats()}
+
+    @app.post("/admin/cache/clear", status_code=status.HTTP_204_NO_CONTENT)
+    def admin_cache_clear(_: AuthUser = Depends(require_admin)):
+        """Empty every cache, e.g. after changing prompts while the server runs."""
+        cache.clear_all()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.get("/admin/runs", response_model=list[db.AdminRun])
+    def admin_runs(status_filter: str | None = None, uid: str | None = None,
+                   _: AuthUser = Depends(require_admin), conn: sqlite3.Connection = Depends(get_db)):
+        """All runs (newest 200), optionally filtered by status or user."""
+        return db.admin_list_runs(conn, status_filter, uid)
+
+    @app.get("/admin/runs/{run_id}/report", response_model=EvaluationReport)
+    def admin_report(run_id: str, _: AuthUser = Depends(require_admin),
+                     conn: sqlite3.Connection = Depends(get_db)):
+        """Any user's report, for supervision."""
+        owner = db.admin_get_run_owner(conn, run_id)
+        if owner is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+        return _report(conn, owner, run_id)
+
+    @app.post("/admin/runs/{run_id}/cancel", response_model=db.RunRecord)
+    async def admin_cancel(run_id: str, _: AuthUser = Depends(require_admin),
+                           conn: sqlite3.Connection = Depends(get_db),
+                           runs: RunManager = Depends(get_runs)):
+        """Stop any user's queued or running run (e.g. one that is hammering a bot)."""
+        owner = db.admin_get_run_owner(conn, run_id)
+        if owner is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+        return await cancel_my_run(run_id, AuthUser(uid=owner), conn, runs)
 
     return app
 

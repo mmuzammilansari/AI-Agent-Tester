@@ -5,10 +5,10 @@ Other modules never call os.getenv directly: they import get_settings().
 """
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 # backend/ folder. .env and relative paths are resolved from here, so commands work
@@ -34,6 +34,22 @@ class Settings(BaseSettings):
     firebase_web_api_key: str = ""
     # Sign-in providers whose email must be verified (Google/GitHub are trusted by Firebase).
     require_verified_email_for: list[str] = ["password"]
+
+    # ---- app key: a shared secret between the Next.js server and this API ----
+    # Every request (except /health) must send it as the X-API-Key header.
+    # Empty = no check (allowed in dev only; prod refuses to start without it).
+    # Generate: uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
+    app_api_key: SecretStr = SecretStr("")
+
+    # ---- in-memory cache (per process; cleared on restart) ----
+    cache_enabled: bool = True
+    cache_ttl_s: int = Field(default=3600, ge=1)      # LLM answers reused for 1 hour
+    cache_max_items: int = Field(default=2000, ge=10)
+
+    # ---- admin panel ----
+    # Comma-separated, e.g. ADMIN_EMAILS=you@gmail.com,friend@gmail.com
+    admin_emails: Annotated[list[str], NoDecode] = []
+    admin_uids: Annotated[list[str], NoDecode] = []
 
     # ---- per-run hard limits (loop guards) ----
     max_turns: int = Field(default=30, ge=1, le=30)
@@ -61,6 +77,19 @@ class Settings(BaseSettings):
     max_concurrent_runs: int = Field(default=2, ge=1)
     max_runs_per_user_per_day: int = Field(default=5, ge=1)
 
+    @field_validator("admin_emails", "admin_uids", mode="before")
+    @classmethod
+    def _split_list(cls, v):
+        """Accept 'a@x.com,b@y.com' (easy to type in .env) as well as a JSON list."""
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("["):
+                import json
+                v = json.loads(v)
+            else:
+                v = [x for x in v.split(",")]
+        return [x.strip().lower() if "@" in x else x.strip() for x in v if x and x.strip()]
+
     @model_validator(mode="after")
     def _prod_needs_secrets(self) -> "Settings":
         if self.app_env == "prod":
@@ -69,6 +98,7 @@ class Settings(BaseSettings):
                     "VAULT_MASTER_KEY": self.vault_master_key.get_secret_value(),
                     "FIREBASE_PROJECT_ID": self.firebase_project_id,
                     "FIREBASE_CREDENTIALS_PATH": self.firebase_credentials_path,
+                    "APP_API_KEY": self.app_api_key.get_secret_value(),
                 }.items() if not val
             ]
             if missing:

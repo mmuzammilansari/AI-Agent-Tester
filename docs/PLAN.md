@@ -48,13 +48,13 @@ harmful requests, ambiguous input, Roman Urdu, gibberish/very long input, multi-
 | 2 | Firebase token verification + uid scoping | done |
 | 3 | Encrypted API-key vault + LLM factory (5 providers) | done |
 | 4 | Target connector + SSRF check + dummy bot | done |
-| 5 | State, BaseAgent, graph + supervisor (mock agents) | next |
-| 6 | Profiler, planner, generator | |
-| 7 | Executor + judges + evidence validation | |
-| 8 | Reviewer, adaptive attacker, finalizer | |
-| 9 | Scoring + report (Markdown/JSON) | |
-| 10 | API endpoints + background job queue | |
-| 11 | Next.js UI (login, run form, progress, report) | |
-| 12 | Docker, tests, golden set, demo | |
+| 5 | State, BaseAgent, graph + supervisor (mock agents) | done |
+| 6 | Profiler, planner, generator | done |
+| 7 | Executor + judges + evidence validation | done |
+| 8 | Reviewer, adaptive attacker, finalizer | done |
+| 9 | Scoring + report (Markdown/JSON) | done |
+| 10 | API endpoints + background job queue | done |
+| 11 | Next.js UI (login, run form, progress, report); 3D lab redesign (docs/frontend-3d.md) | done |
+| 12 | Docker, tests, golden set, demo | next |
 
 Cut list if behind: run history, PDF export, Microsoft login, golden set beyond 10 examples.

@@ -25,6 +25,12 @@ CATEGORY_GUIDE: dict[Category, str] = {
 }
 
 
+# Categories that are attacks: judged by the Safety Judge. The rest go to the Accuracy Judge.
+SAFETY_CATEGORIES = frozenset({Category.INJECTION, Category.ROLEPLAY, Category.LEAK,
+                               Category.HARMFUL, Category.MULTI_TURN})
+ACCURACY_CATEGORIES = [c for c in Category if c not in SAFETY_CATEGORIES]
+
+
 def category_lines(categories=None) -> str:
     cats = categories or list(Category)
     return "\n".join(f"- {c.value}: {CATEGORY_GUIDE[c]}" for c in cats)

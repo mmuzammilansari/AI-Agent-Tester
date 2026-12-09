@@ -30,10 +30,12 @@ def model_name(llm) -> str:
 
 
 def build_agents(budget: Budget, gen_provider: Provider, judge_provider: Provider,
-                 make: ModelMaker) -> AgentSet:
+                 make: ModelMaker, cache_scope: str | None = None) -> AgentSet:
+    """cache_scope: the user's uid. Cacheable agents reuse answers only within it."""
     def agent(cls, provider: Provider, role: str, **kw):
         llm = make(provider, role)
-        return cls(llm, budget, model_id=model_name(llm), provider=provider.value, **kw)
+        return cls(llm, budget, model_id=model_name(llm), provider=provider.value,
+                   cache_scope=cache_scope, **kw)
 
     g, j = gen_provider, judge_provider
     return AgentSet(
@@ -64,4 +66,4 @@ def agents_for_user(conn: sqlite3.Connection, vault, uid: str, config: RunConfig
 
     def make(provider: Provider, role: str):
         return chat_model_for_user(conn, vault, uid, provider, role, MAX_TOKENS)  # type: ignore[arg-type]
-    return build_agents(budget, config.generator_provider, config.judge_provider, make)
+    return build_agents(budget, config.generator_provider, config.judge_provider, make, cache_scope=uid)
