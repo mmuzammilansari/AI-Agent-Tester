@@ -164,6 +164,9 @@ class TargetConfig(DTO):
     # wants more than {"message": ...}, e.g. {"model": "x", "stream": false, "lang": "en"}.
     # Filled in by "Paste cURL" from the copied request. Not secret: stored with the run.
     extra_fields: dict[str, Any] = Field(default_factory=dict)
+    # Seconds to wait for the bot (between bytes of its reply). None = server default
+    # (HTTP_READ_TIMEOUT_S, 20 s). Raise it for slow multi-agent bots.
+    timeout_s: float | None = Field(default=None, ge=5, le=300)
 
     @field_validator("extra_fields")
     @classmethod

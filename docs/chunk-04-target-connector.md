@@ -147,8 +147,15 @@ past the end of a list gives the error `bad_request_field` instead of crashing.
 A copied `User-Agent` replaces the tester's own instead of being sent twice.
 
 Limits: the cookie is *your* session, so it expires when the site logs you out (re-import), and the
-tester only speaks JSON over POST. Streaming replies (`text/event-stream`), form posts and
-websockets need the wrapper.
+tester only speaks JSON over POST. Form posts and websockets need the wrapper.
+
+**Streaming bots (SSE).** If the reply is `Content-Type: text/event-stream`, the connector reads the
+whole stream (up to `STREAM_CAP_BYTES`, 2 MB) and takes: the `response_field` of the last event that
+has it (e.g. `run.result.answer` in a final `{"type": "done", "run": {...}}` event); else joined token
+deltas (`choices.0.delta.content`, `delta`, `token`, `text`, `content`); else the plain-text events.
+**Reply timeout** (`TargetConfig.timeout_s`, 5–300 s, step 2) overrides the 20 s default for slow
+multi-agent bots. Keep the question count low for those, and remember the whole run has
+`RUN_DEADLINE_S` (600 s).
 
 **Check connection hints.** `/targets/check` now explains login walls: HTTP 401/403 say to use
 *My browser session* (or the wrapper), 404/405 say the URL is a web page rather than the chat API.
@@ -158,7 +165,7 @@ the browser starts and the selectors match, `login` saves your own sign-in for m
 and `GET /health?check=true` does the same check over HTTP. The *Fill in the wrapper settings* button
 uses `NEXT_PUBLIC_WRAPPER_URL` (default `http://127.0.0.1:8002/chat`; `http://wrapper:8002/chat` in Docker).
 
-Tests: `backend/tests/test_no_auth.py` (20 tests), `frontend/tests/curl.test.mts` (`npm test`),
+Tests: `backend/tests/test_no_auth.py` (25 tests), `frontend/tests/curl.test.mts` (`npm test`),
 widget tests in `wrapper/tests/test_wrapper.py`.
 
 Ethics: only test bots you are allowed to test (the authorized box still applies), and don't share

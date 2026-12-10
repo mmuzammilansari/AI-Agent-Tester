@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     llm_timeout_s: float = 30
     judge_retry_pause_s: float = Field(default=3.0, ge=0, le=30)   # wait before retrying a failed judge batch
     response_cap_bytes: int = 64 * 1024
+    # Streaming (text/event-stream) replies carry progress events before the answer, so they
+    # may be bigger; only the final answer is kept (stored_text_cap).
+    stream_cap_bytes: int = Field(default=2 * 1024 * 1024, ge=1024)
     stored_text_cap: int = 8192
 
     # ---- target safety (SSRF) ----

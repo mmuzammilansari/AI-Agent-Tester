@@ -57,6 +57,8 @@ export interface TargetConfig {
   custom_headers?: Record<string, string>;
   /** Fixed JSON fields sent in every request body next to the question (e.g. from a pasted cURL). */
   extra_fields?: Record<string, unknown>;
+  /** Seconds to wait for the bot's reply; null = server default (20 s). 5–300. */
+  timeout_s?: number | null;
 }
 
 export interface TargetCheckResult {

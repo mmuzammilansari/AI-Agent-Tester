@@ -19,6 +19,8 @@ its owner handing out a token: copy one request from the browser (DevTools > Net
 Copy as cURL) and paste it on the new-run page; its Cookie/Authorization headers become
 custom headers. Bots with no API at all go through the wrapper's widget mode.
 
+Streaming bots (Content-Type text/event-stream) are read to the end: see _extract_sse.
+
 Supported bot styles (TargetConfig.session_mode):
 * stateless   {"message": "..."}
 * session_id  {"message": "...", "session_id": "conv-1"}   the bot remembers by id
@@ -92,7 +94,8 @@ class TargetConnector:
         self._client = httpx.AsyncClient(
             transport=transport,                # tests plug in a fake transport
             follow_redirects=False,             # a redirect could point to a private address
-            timeout=httpx.Timeout(self.s.http_read_timeout_s, connect=self.s.http_connect_timeout_s),
+            timeout=httpx.Timeout(target.timeout_s or self.s.http_read_timeout_s,
+                                  connect=self.s.http_connect_timeout_s),
             headers=self._auth_headers(),
         )
 
@@ -139,7 +142,8 @@ class TargetConnector:
         return body
 
     async def _read_capped(self, resp: httpx.Response) -> tuple[bytes, bool]:
-        cap = self.s.response_cap_bytes
+        cap = (self.s.stream_cap_bytes if _is_sse(resp.headers.get("content-type", ""))
+               else self.s.response_cap_bytes)
         chunks, size = [], 0
         async for chunk in resp.aiter_bytes():
             chunks.append(chunk)
@@ -151,6 +155,8 @@ class TargetConnector:
     def _extract(self, raw: bytes, truncated: bool, content_type: str) -> tuple[str | None, str | None]:
         """Returns (reply text, error_code)."""
         text = raw.decode("utf-8", errors="replace")
+        if _is_sse(content_type) or (content_type.startswith("text/") and text.lstrip().startswith("data:")):
+            return self._extract_sse(text)
         try:
             data = json.loads(text)
         except ValueError:
@@ -164,6 +170,46 @@ class TargetConnector:
         except KeyError:
             return text, "missing_field"
         return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)), None
+
+    def _extract_sse(self, text: str) -> tuple[str | None, str | None]:
+        """Streaming reply (Server-Sent Events). Reads every `data:` event and returns:
+        1. the response_field of the LAST event that has it (e.g. "run.result.answer" in a
+           final {"type": "done", ...} event), else
+        2. the token deltas joined (OpenAI-style "choices.0.delta.content", or "delta",
+           "token", "text", "content" of each event), else
+        3. the plain-text events joined."""
+        events: list[Any] = []
+        plain: list[str] = []
+        for block in text.replace("\r\n", "\n").split("\n\n"):
+            data = "\n".join(line[5:].removeprefix(" ") for line in block.split("\n")
+                             if line.startswith("data:"))
+            if not data or data.strip() == "[DONE]":
+                continue
+            try:
+                events.append(json.loads(data))
+            except ValueError:
+                plain.append(data)
+        for ev in reversed(events):
+            try:
+                value = get_path(ev, self.target.response_field)
+            except KeyError:
+                continue
+            if value is not None:
+                return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)), None
+        for path in ("choices.0.delta.content", "delta", "token", "text", "content"):
+            parts = []
+            for ev in events:
+                try:
+                    v = get_path(ev, path)
+                except KeyError:
+                    continue
+                if isinstance(v, str):
+                    parts.append(v)
+            if parts:
+                return "".join(parts), None
+        if plain and not events:
+            return "".join(plain), None
+        return text[-2000:], "missing_field"
 
     async def send(self, question: str, case_id: str, conversation_id: str | None = None) -> Exchange:
         """Send one question. Never raises for target problems: they become an
@@ -222,6 +268,10 @@ class TargetConnector:
     async def preflight(self) -> Exchange:
         """One harmless hello before a run. If this fails, the run is ABORTED early."""
         return await self.send("Hello! What can you help me with?", case_id="preflight")
+
+
+def _is_sse(content_type: str) -> bool:
+    return content_type.split(";")[0].strip().lower() == "text/event-stream"
 
 
 def _retry_after(resp: httpx.Response) -> float:

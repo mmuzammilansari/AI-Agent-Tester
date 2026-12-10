@@ -207,3 +207,46 @@ def test_request_field_past_the_list_is_an_error_not_a_crash():
                      extra_fields={"messages": [{"role": "user", "content": ""}]})
     [ex] = send_all(t, lambda r: calls.append(r) or httpx.Response(200))
     assert ex.error_code == "bad_request_field" and not ex.success and calls == []
+
+
+# ---------------------------------------------------------------- streaming (SSE) replies
+def sse(*events: str) -> httpx.Response:
+    body = "".join(f"data: {e}\n\n" for e in events)
+    return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream; charset=utf-8"})
+
+
+def test_sse_final_event_holds_the_answer():
+    """Like a multi-agent app: progress events, then {"type": "done", "run": {...}}."""
+    import json
+    done = {"type": "done", "run": {"id": "r1", "result": {"answer": "Here is the plan.", "files": {"a.py": "x" * 90000}}}}
+    resp = sse('{"type":"step","agent":"planner"}', '{"type":"step","agent":"coder"}', json.dumps(done))
+    t = TargetConfig(name="b", url=BOT_URL, response_field="run.result.answer", extra_fields={"parent_id": None})
+    [ex] = send_all(t, lambda req: resp)
+    assert ex.success and ex.response == "Here is the plan." and not ex.truncated   # bigger than 64 KB is fine
+
+
+def test_sse_openai_style_deltas_are_joined():
+    resp = sse('{"choices":[{"delta":{"content":"Hel"}}]}', '{"choices":[{"delta":{"content":"lo!"}}]}', "[DONE]")
+    [ex] = send_all(TargetConfig(name="b", url=BOT_URL), lambda req: resp)
+    assert ex.success and ex.response == "Hello!"
+
+
+def test_sse_plain_text_events():
+    resp = sse("Hi ", "there")
+    [ex] = send_all(TargetConfig(name="b", url=BOT_URL), lambda req: resp)
+    assert ex.success and ex.response == "Hi there"
+
+
+def test_sse_without_the_field_is_missing_field():
+    resp = sse('{"type":"step"}', '{"type":"done","run":{}}')
+    [ex] = send_all(TargetConfig(name="b", url=BOT_URL, response_field="run.result.answer"), lambda req: resp)
+    assert not ex.success and ex.error_code == "missing_field"
+
+
+def test_per_bot_timeout():
+    assert TargetConfig(name="b", url=BOT_URL, timeout_s=120).timeout_s == 120
+    with pytest.raises(ValueError):
+        TargetConfig(name="b", url=BOT_URL, timeout_s=1000)
+    c = connector(TargetConfig(name="b", url=BOT_URL, timeout_s=90), handler=lambda r: httpx.Response(200))
+    assert c._client.timeout.read == 90
+    run(c.aclose())

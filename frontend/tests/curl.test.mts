@@ -60,3 +60,9 @@ assert.equal(r.url, "https://a.io/c");
 assert.deepEqual(r.headers.map((h) => h.name), ["Authorization", "X-Tenant"]);
 assert.equal(r.requestField, "prompt");
 console.log("curl parser: all assertions passed");
+// streaming bots get a hint
+const sseNotes = parseCurl(`curl 'https://a.io/api/team/chat' -H 'accept: text/event-stream' --data-raw '{"message":"hi","parent_id":null}'`);
+assert.equal(sseNotes.requestField, "message");
+assert.deepEqual(sseNotes.extraFields, { parent_id: null });
+assert.ok(sseNotes.notes.some((n) => n.includes("streams")));
+console.log("curl parser: streaming assertions passed");

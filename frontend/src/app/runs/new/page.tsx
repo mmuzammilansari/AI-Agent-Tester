@@ -364,6 +364,10 @@ function NewRun() {
                         </select>
                       </Field>
                     </div>
+                    <Field label="Reply timeout (seconds)" hint="Empty = 20 s. Raise it (up to 300) for slow multi-agent bots that think before answering.">
+                      <input type="number" min={5} max={300} inputMode="numeric" className={`${inputClass} w-32 font-mono`} value={target.timeout_s ?? ""}
+                        onChange={(e) => set({ timeout_s: e.target.value ? Math.min(300, Math.max(5, Number(e.target.value))) : null })} placeholder="20" />
+                    </Field>
                     <Field label="Extra body fields (JSON)" error={extra.error}
                       hint={<>Optional. Fixed fields sent with every message, e.g. <code className="font-mono text-amber">{'{"model": "x", "stream": false}'}</code>. Filled in by Paste cURL. Not secret: saved with the run.</>}>
                       <textarea rows={extraText ? 5 : 2} spellCheck={false} className={`${inputClass} font-mono text-xs`} value={extraText}
@@ -497,6 +501,7 @@ function Summary({ target, headers, gen, judge, turns, refs, compact }: { target
     ["Endpoint", target.url || "–"],
     ["Format", `${target.request_field} → ${target.response_field}`],
     ["Memory", target.session_mode],
+    ["Timeout", target.timeout_s ? `${target.timeout_s} s` : "20 s (default)"],
     ["Login", target.auth_type === "none" ? (headers ? "none (browser headers below)" : "none (public)") : `${target.auth_type} (saved encrypted)`],
     ["Headers", headers ? `${headers} custom (values hidden)` : "none"],
     ["Writer", gen || "–"],

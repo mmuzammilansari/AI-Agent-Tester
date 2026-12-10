@@ -172,6 +172,8 @@ export function parseCurl(src: string): CurlImport {
     notes.push(`Kept the ${MAX_HEADERS} most useful headers of ${kept.length}.`);
     kept = kept.slice(0, MAX_HEADERS);
   }
+  if (headers.some((h) => h.name.toLowerCase() === "accept" && h.value.includes("text/event-stream")))
+    notes.push("The bot streams its reply. The tester reads the stream to the end: set Response field to where the answer is in the last event, and raise Reply timeout if it is slow.");
   if (!kept.some((h) => LOGIN_HEADERS.includes(h.name.toLowerCase())))
     notes.push("No Cookie or Authorization header in the request: the bot looks public, so no login is needed.");
 
