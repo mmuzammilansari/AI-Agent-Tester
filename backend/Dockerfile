@@ -15,7 +15,8 @@ RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12-slim-bookworm
 # git: repo evaluation (Chunk 13) clones the repo being scanned.
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+# libatomic1: the Node binary bundled with the Playwright driver needs libatomic.so.1.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home app
 COPY --from=build /app/.venv /app/.venv
