@@ -32,7 +32,7 @@ function MarketingChrome({ children }: { children: ReactNode }) {
       {path === "/login" && (
         <header className="absolute inset-x-0 top-0 z-30">
           <div className="mx-auto flex max-w-7xl items-center gap-6 px-5 py-4 sm:px-8">
-            <Link href="/" aria-label="Agent Tester home"><Wordmark /></Link>
+            <Link href="/" aria-label="Probelab home"><Wordmark /></Link>
           </div>
         </header>
       )}
@@ -119,7 +119,7 @@ function SideNav({ layoutKey }: { layoutKey: string }) {
   return (
     <div className="flex h-full flex-col">
       <div className="px-5 py-5">
-        <Link href="/" aria-label="Agent Tester home"><Wordmark /></Link>
+        <Link href="/" aria-label="Probelab home"><Wordmark /></Link>
       </div>
       <p className="eyebrow px-5 pb-2 pt-4 text-faint">Laboratory</p>
       <nav aria-label="Workspace" className="flex-1 space-y-0.5 px-3">

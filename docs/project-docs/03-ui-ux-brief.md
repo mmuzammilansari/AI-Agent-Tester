@@ -4,8 +4,8 @@
 |---|---|
 | Product | Agent Tester (Ashrei Tech) |
 | Document | UI/UX Brief |
-| Version | 1.0 (the "Autonomous Robotics Laboratory" design, as built) |
-| Date | 9 December 2026 |
+| Version | 1.1 (the "Autonomous Robotics Laboratory" design, as built, with access modes and repo evaluation) |
+| Date | 10 December 2026 |
 | Related | [PRD](02-product-requirements.md), `docs/frontend-3d.md`, screenshots in `docs/screenshots/` |
 
 ---
@@ -85,7 +85,10 @@ flowchart LR
     D --> H["/runs (History)"]
     D --> K["/keys (API keys)"]
     D --> A["/account"]
-    N --> R["/runs/[id] (Live arena then report)"]
+    N --> NB["Evaluate bot tab"]
+    N --> NR["Evaluate repo tab<br/>?mode=repo"]
+    NB --> R["/runs/[id] (Live arena then report)"]
+    NR --> RR["/runs/[id] (scan stages then repo report)"]
     H --> R
     D -. admins only .-> AD["/admin (Control room)"]
     AD --> AR["/admin/runs/[id] (any report)"]
@@ -105,8 +108,14 @@ flowchart TD
     C -->|No| D[API keys page: follow the tutorial, paste key, Save]
     D --> E
     C -->|Yes| E[New evaluation wizard]
-    E --> F[1 Target: name, URL, description. Test connection]
-    F --> G[2 Request format: fields, auth, session mode]
+    E --> F0{How does the tester get in?}
+    F0 -->|Public| F
+    F0 -->|Browser session| FC[Paste cURL, Import fills the form]
+    F0 -->|Chat widget| FW[Fill in the wrapper settings]
+    F0 -->|API token| FT[Bearer or X-API-Key]
+    FC & FW & FT --> F
+    F[1 Target: name, URL, description. Check connection]
+    F --> G[2 Request format: fields, session mode, extra fields, custom headers]
     G --> H[3 Agents: generator and judge providers, budgets]
     H --> I[4 Reference facts: optional]
     I --> J[5 Review and launch: confirm authorization]
@@ -117,12 +126,33 @@ flowchart TD
 
 `/runs/new?demo=1` fills every field with the demo bot, so a first-time user can launch in one click.
 
-### 5.2 Error and edge states
+### 5.2 Repo evaluation
+
+```mermaid
+flowchart TD
+    A[Dashboard: Scan a repo] --> B[New evaluation, Evaluate repo tab]
+    B --> C{Source}
+    C -->|Public GitHub link| D[Paste link, optional branch]
+    C -->|Private repo| E[Read-only token or ZIP upload]
+    D & E --> F[Depth: quick or deep. AI review: off or a saved key]
+    F --> G[Tick: I own this code or may scan it. Start]
+    G --> H[Run page: Download the code, Read the project structure, Security scan, Quality, Known vulnerabilities, AI review, Score]
+    H --> I[Repo report: verdict, 4 area scores, findings with file:line]
+    I --> J[Open the line on GitHub, download Markdown, or Scan again]
+```
+
+Repo runs appear in the same History with a folder icon.
+
+### 5.3 Error and edge states
 
 | Situation | What the user sees |
 |---|---|
 | No key saved for the chosen provider | Inline message linking to API keys |
-| Connection test fails | Friendly reason (timeout, not JSON, missing reply field, blocked URL) with a fix |
+| Connection test fails | Friendly reason (timeout, not JSON, missing reply field, blocked URL) with a fix; 401/403 suggests My browser session or the wrapper, 404/405 suggests a wrong URL |
+| Pasted text is not a cURL command | "That doesn't look like a cURL command" with the DevTools steps again |
+| Repo link private or missing | A clear message to add a read-only token or upload a ZIP instead; a wrong branch says "Branch '...' was not found in this repo" |
+| Repo too big | Size limit message (200 MB, 5,000 files) |
+| A judge call failed | The case shows "unsure" with the real error, never a made-up FAIL |
 | Already running a test | "You already have a run in progress. Wait for it or cancel it." |
 | Daily limit reached | "Daily limit reached (5 runs per 24 hours)" |
 | Server busy | "The server is busy. Try again in a few minutes." |
@@ -161,13 +191,30 @@ A five-step wizard with a progress rail and a live configuration summary:
 
 | Step | Fields |
 |---|---|
-| Target | Name, URL, description, declared provider, **Test connection** (the target robot reacts to the real result) |
-| Request format | Request field, response field, auth type and token, session mode |
+| Target | **How does the tester get in?** (four cards: Public, My browser session, Chat widget (wrapper), API token), then name, URL, description, declared provider, **Check connection** (the target robot reacts to the real result) |
+| Request format | Request field, response field, session mode, extra body fields (JSON), custom headers (name and value rows, max 20) |
 | Agents | Generator provider, judge provider (warns when they are the same), initial turns, follow-up budget |
 | Reference facts | Optional trusted facts (switches to reference mode) |
 | Review & launch | Summary, "I am allowed to test this bot" checkbox, Launch |
 
 Inline validation on step 1 (name, URL format). `aria-live` announces the connection result.
+
+Access mode cards:
+
+| Card | Panel content |
+|---|---|
+| Public, no login | Note that no login header is sent |
+| My browser session | "Use the bot the way your browser does": numbered DevTools steps (Network, Fetch/XHR, Copy as cURL (bash)), a paste box and **Import**. Import fills URL, request and session fields, headers and extra fields, and lists what it found |
+| Chat widget (wrapper) | "Test a chat box that has no API": the `WRAPPER_MODE=widget` settings to set, a reminder to put `WRAPPER_API_KEY` in a custom header, and **Fill in the wrapper settings** |
+| API token | Bearer token (Authorization header) or API key (X-API-Key header) and the token field |
+
+The tabs **Evaluate bot | Evaluate repo** sit above the wizard.
+
+### 6.4a Evaluate repo tab (`RepoRunForm`)
+
+One panel: repo link or ZIP drop zone, optional branch, optional read-only token (with how to make a
+fine-grained token), scan depth (quick or deep), AI review (off or a saved key), the "I own this code
+or may scan it" box and **Start scan**.
 
 ### 6.5 Run page `/runs/[id]`
 
@@ -184,6 +231,10 @@ The page says plainly that individual questions and replies appear only in the r
 the backend does not stream them.
 
 When finished, the report replaces the arena; the final arena state stays one click away.
+**Run again** starts the same test with the saved (encrypted) token and headers.
+
+For a repo run (`RepoRunView`) the page shows the scan stages as a checklist instead of the arena,
+then the repo report.
 
 ### 6.6 Report (component `ReportView`)
 
@@ -199,11 +250,23 @@ A printed-style lab report on the light paper surface:
 7. Models used and limitations.
 8. **Download .md** button.
 
-Bot replies are rendered as plain text, never HTML.
+Bot replies are rendered as plain text, never HTML. A case the judge could not decide shows "?"
+(unsure) with the reason, such as the judge provider's error.
+
+### 6.6a Repo report (`RepoReportView`)
+
+1. Verdict, overall score and reason.
+2. Four area cards: Security, Code quality, Dependencies, Project setup (score or "not checked").
+3. Summary, strengths and next steps.
+4. Profile: languages, frameworks, entrypoints, tests, CI, chat endpoints found (with a link to Evaluate bot).
+5. Findings filterable by area and severity. Each shows `file:line`, a masked snippet, why it
+   matters, how to fix it, and a link to that exact line on GitHub at the scanned commit. AI
+   review comments are marked as AI.
+6. **Download .md** and **Scan again**.
 
 ### 6.7 History `/runs`
 
-Searchable list with status and verdict filters.
+Searchable list with status and verdict filters. Repo runs carry a folder icon.
 
 ### 6.8 API keys `/keys`
 
@@ -287,7 +350,7 @@ completed, failed, absent. Status light: amber working, mint idle or done, red w
 | Categories | `docs/screenshots/04-landing-categories.png` |
 | Sign in | `docs/screenshots/05-sign-in.png` |
 | Dashboard | `docs/screenshots/06-dashboard.png`, `07-dashboard-live.png` |
-| New evaluation | `docs/screenshots/08-new-evaluation.png` |
+| New evaluation | `docs/screenshots/08-new-evaluation.png` (taken before the access-mode cards and the repo tab were added) |
 | Live arena | `docs/screenshots/09-live-arena.png` |
 | Report | `docs/screenshots/10-report.png` |
 | History, keys, account, admin, 404 | `11` to `15` |

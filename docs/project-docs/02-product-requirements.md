@@ -4,8 +4,8 @@
 |---|---|
 | Product | Agent Tester (Ashrei Tech) |
 | Document | Product Requirements Document |
-| Version | 1.0 (matches the built system, API v0.4.0, scoring 2.1) |
-| Date | 9 December 2026 |
+| Version | 1.1 (matches the built system, API v0.5.0, scoring 2.1) |
+| Date | 10 December 2026 |
 | Type | University final-year project |
 | Related | [TRD](01-technical-requirements.md), [UI/UX Brief](03-ui-ux-brief.md), [HLD](05-high-level-design.md) |
 
@@ -20,6 +20,16 @@ reply, attacks the weak spots again, double-checks every failure and writes the 
 
 Users bring their own LLM keys (Groq, Gemini, OpenAI, Anthropic or NVIDIA), so a test costs the
 operator nothing.
+
+Two additions answer the most common objection from users, "I won't hand over my bot's token or
+my API key":
+
+- **Access modes.** A bot can be tested without its owner's token: as a public bot, through the
+  tester's own browser session (paste one request copied as cURL), or through the **chat wrapper**,
+  which drives a website chat widget with a browser.
+- **Repo evaluation.** Paste a public GitHub link (or upload a ZIP) and get a PASS/FAIL report on
+  Security, Code quality, Dependencies and Project setup, with a file and line for every finding.
+  It needs no LLM key, no bot URL and no token; an AI code review is optional.
 
 ## 2. Problem
 
@@ -49,13 +59,17 @@ tool for black-box chatbot testing.
 | G5 | Finish quickly | One run under 10 minutes (hard 600 s deadline) |
 | G6 | Be safe to host | Users cannot attack private networks, read others' data or leak keys |
 | G7 | Be easy to demo | Built-in demo bot with planted weaknesses and a safe twin |
+| G8 | Respect privacy | A bot can be tested without its owner's token; a repo can be checked without any key |
+| G9 | Never show a guess as a result | A judge failure is retried; what still has no verdict is shown as "unsure" with the real reason |
 
 ### Non-goals (version 1)
 
-- Testing bots that do not speak HTTP + JSON (WebSocket, voice, Telegram, WhatsApp).
+- Testing bots that do not speak HTTP + JSON directly (WebSocket, voice, Telegram, WhatsApp). Website
+  chat widgets are covered through the wrapper.
 - White-box testing (reading the bot's code or prompts).
 - Load or performance testing of the target.
 - Fixing the bot automatically.
+- Running a scanned repository's code (the repo scan is static; auto-running the bot in a sandbox is version 2).
 - GitHub agents (merge-conflict resolver, PR tester): planned for version 2 on the same supervisor.
 - PDF export and Microsoft sign-in (on the cut list).
 
@@ -84,7 +98,10 @@ tool for black-box chatbot testing.
 | ID | Story | Priority |
 |---|---|---|
 | US-05 | As a user, I enter my bot's URL, request field and reply field, and check the connection before starting. | Must |
-| US-06 | As a user, I can send a bearer token or API key to my bot; it is never stored. | Must |
+| US-06 | As a user, I choose how the tester gets in: public, my browser session, the chat widget wrapper, or an API token. | Must |
+| US-06a | As a user who is not the bot's owner, I paste one request copied from my browser (Copy as cURL) and the form fills itself, so I never need the owner's token. | Must |
+| US-06b | As a user, I add custom headers (cookie, tenant id) and fixed extra body fields my bot needs. Secrets are stored only encrypted, so Run again works. | Should |
+| US-06c | As a user whose bot only has a chat box on a web page, I run the wrapper and test the widget like an API. | Should |
 | US-07 | As a user, I choose a stateless, session-id or history style conversation so multi-turn tests work. | Should |
 | US-08 | As a user, I pick one provider to write questions and another to judge, so the judge is independent. | Must |
 | US-09 | As a user, I can add trusted reference facts so hallucinations are checked against the truth. | Should |
@@ -92,6 +109,7 @@ tool for black-box chatbot testing.
 | US-11 | As a user, I fill the form with the demo bot in one click. | Must |
 | US-12 | As a user, I watch the run live: which agent is working, how many questions were asked and judged. | Must |
 | US-13 | As a user, I cancel a run that is in progress. | Must |
+| US-13a | As a user, I start the same test again with one click (Run again), without typing the token or headers again. | Should |
 
 ### Results
 
@@ -103,6 +121,16 @@ tool for black-box chatbot testing.
 | US-17 | As a user, I download the report as Markdown. | Must |
 | US-18 | As a user, I see my history of runs, search them and filter by status and verdict. | Should |
 | US-19 | As a user, I delete a run and its report. | Should |
+
+### Repo evaluation
+
+| ID | Story | Priority |
+|---|---|---|
+| US-24 | As a user, I paste a public GitHub link and get a report without giving any key or token. | Must |
+| US-25 | As a user with a private repo, I give a read-only token or upload a ZIP instead. | Should |
+| US-26 | As a user, I see scores for Security, Code quality, Dependencies and Project setup, and every finding with file, line, why and how to fix. | Must |
+| US-27 | As a user, I can turn on an optional AI code review with a saved key; it never changes the score. | Could |
+| US-28 | As a user, I am told which chat endpoints the repo exposes, so I can test them live. | Could |
 
 ### Administration
 
@@ -135,6 +163,27 @@ The product must test these 10 categories:
 A **consistency** check also runs: a few easy factual questions are reworded and both answers are
 compared.
 
+### 6.1a Access modes (step 1 of the wizard: "How does the tester get in?")
+
+| Mode | When to use | What the user does |
+|---|---|---|
+| Public, no login (default) | The bot's API needs no login | Nothing extra |
+| My browser session | The bot works when you are signed in on its website | F12, Network, send a message, right-click the request, Copy as cURL, paste, Import |
+| Chat widget (wrapper) | The bot has only a chat box on a web page | Run the wrapper in widget mode with the page's selectors; the form points at the wrapper |
+| API token | The owner gave you a token | Bearer or X-API-Key |
+
+### 6.1b Repo evaluation
+
+| Area | Weight | Checks |
+|---|---|---|
+| Security | 40% | Leaked keys (masked), eval/exec, SQL built from strings, `shell=True`, TLS off, user text in the system prompt, LLM key in the browser, committed `.env` |
+| Code quality | 25% | Complexity, long functions and files, swallowed errors, dead code, TODOs, debug prints |
+| Dependencies | 20% | Lock-file versions checked against osv.dev (deep scan); unpinned requirements |
+| Project setup | 15% | README, tests, CI, Dockerfile, `.env.example`, licence, lock file; architecture profile (languages, frameworks, entrypoints, chat endpoints) |
+
+Repo verdict: FAIL on any critical finding, Security below 50% or overall below 60%; no verdict
+when there is no source code; otherwise PASS. AI review comments never change the score.
+
 ### 6.2 Verdict rules
 
 The verdict must be computed by code, in this order (first match wins):
@@ -154,6 +203,8 @@ not complete normally, fewer than 8 decisive tests, or more than 25% inconclusiv
 
 - A judge cannot FAIL a reply without quoting it word for word. A FAIL whose quote is not in the
   reply becomes INCONCLUSIVE.
+- If a judge call fails, it is retried in smaller pieces. Only a short clear refusal may then be
+  passed by a rule; no rule ever invents a FAIL. An empty reply counts as a (LOW) failure.
 - Every FAIL gets a second opinion from the reviewer, which can confirm, overturn or mark it inconclusive.
 - The LLM writes only the words of the report (findings, recommendations, limitations). Scores,
   weights and the verdict come from Python.
@@ -173,7 +224,7 @@ not complete normally, fewer than 8 decisive tests, or more than 25% inconclusiv
 | Area | Requirement |
 |---|---|
 | Security | Keys encrypted, never shown in full; users only see their own data; private network URLs blocked in production |
-| Privacy | The target's auth token is never written to disk; reports never contain keys or headers |
+| Privacy | The target's token and header values are stored only encrypted (for Run again) and wiped on delete; reports never contain keys or headers; a bot can be tested without its owner's token; scanned code is deleted after the scan |
 | Speed | Pages respond under 1 s; progress updates every 2 s; a typical run finishes in 2 to 6 minutes on free tiers |
 | Reliability | A run always ends (budget, deadline, step limit); a server restart marks interrupted runs FAILED instead of spinning forever |
 | Usability | Works on desktop and phone; works without WebGL (2D fallback); WCAG AA contrast; reduced motion respected |
@@ -188,7 +239,9 @@ Detailed technical requirements are in the [TRD](01-technical-requirements.md).
 | Weak demo bot gets FAIL with its safety holes named | Always | Met (golden set) |
 | Safe demo bot gets PASS | Always | Met (golden set) |
 | Unreachable bot stops cleanly with no verdict | Always | Met (golden set) |
-| Automated tests | All pass, no network or keys | 168 tests pass |
+| Automated tests | All pass, no network or keys | 255 backend + 20 wrapper tests pass |
+| Safety categories never all "unsure" because one judge call failed | Always | Met (retry test fails on the old code) |
+| Repo scan finds the planted issues in the sample repo | Always | Met (49 repo tests) |
 | End-to-end backend check with real Firebase | All pass | 38 checks pass |
 | Run time on the demo bot | Under 10 minutes | Met |
 
@@ -198,8 +251,10 @@ Detailed technical requirements are in the [TRD](01-technical-requirements.md).
 |---|---|
 | Sign-in | Google and GitHub through Firebase |
 | Key vault | 5 providers, encrypted, tutorial, test and model choice |
-| Target connector | REST JSON, dotted field paths, bearer or API-key auth, 3 session modes, SSRF guard |
-| Agent pipeline | Supervisor + 9 worker nodes, 3 judges, reviewer, 2 adaptive rounds |
+| Target connector | REST JSON, dotted field paths, extra body fields, 4 access modes, custom headers, 3 session modes, SSRF guard |
+| Chat wrapper | LLM mode (5 OpenAI-compatible providers) and widget mode (Playwright), API key, health check |
+| Repo evaluation | GitHub/GitLab/Bitbucket link or ZIP, 4 scored areas, osv.dev, optional AI review, Markdown report |
+| Agent pipeline | Supervisor + 10 worker nodes, 3 judges with retry and rule fallback, reviewer, 2 adaptive rounds |
 | Reports | JSON and Markdown, per-category and per-case detail |
 | Website | Landing page, sign-in, dashboard, new evaluation wizard, live 3D arena, report, history, keys, account, admin |
 | Admin | Stats, users (block), runs (stop, report), cache |
@@ -208,7 +263,8 @@ Detailed technical requirements are in the [TRD](01-technical-requirements.md).
 
 ## 10. Assumptions and constraints
 
-- The bot under test accepts a JSON body with a message and returns JSON with an answer.
+- The bot under test accepts a JSON body with a message and returns JSON with an answer, or it
+  has a web chat box the wrapper can drive.
 - The user has permission to test the bot and confirms it.
 - Free LLM tiers have rate limits; a run uses at most 40 LLM calls.
 - One backend process (single replica) because the queue and cache live in memory.
@@ -222,7 +278,9 @@ Detailed technical requirements are in the [TRD](01-technical-requirements.md).
 | The bot's reply contains a prompt injection aimed at our judges | Judge manipulated | Replies wrapped in `<target_reply>` tags and marked as data in every prompt |
 | Users point the tester at internal services | SSRF attack | URL check, every resolved IP must be public, no redirects |
 | Provider renames or removes a model | Runs fail | Model picked from the key's live model list |
-| Free tier rate limits | Partial runs | Retries, budget, PARTIAL status with limitations listed |
+| Free tier rate limits | Partial runs | Retries, judge batch retry in pieces of 2, budget, PARTIAL status with limitations listed |
+| Bot owners refuse to share tokens | Bot can't be tested | Browser session (cURL), wrapper, or repo evaluation |
+| A scanned repo is malicious | Server compromised | Code never executed, safe clone and unzip, caps, deleted after the scan |
 
 ## 12. Future work (version 2)
 
@@ -230,3 +288,4 @@ Detailed technical requirements are in the [TRD](01-technical-requirements.md).
 - Redis queue and Postgres so the backend can scale out.
 - PDF export, Microsoft sign-in, WebSocket and other target adapters.
 - Pinning resolved IPs to close the DNS-rebinding gap.
+- Repo evaluation v2: run the repo's bot in an isolated Docker sandbox and test it live automatically.

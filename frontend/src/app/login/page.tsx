@@ -35,8 +35,8 @@ function SignIn() {
 
       <div className="flex items-center justify-center bg-lab px-6 pb-12 pt-24">
         <div className="w-full max-w-sm">
-          <p className="eyebrow text-faint">Workspace access</p>
-          <h1 className="mt-3 font-display text-4xl font-semibold tracking-tight">Sign in</h1>
+          <p className="eyebrow text-faint">Probelab workspace</p>
+          <h1 className="mt-3 font-display text-4xl font-semibold tracking-tight">Sign in to Probelab</h1>
           <p className="mt-2 text-mist">Your evaluations and API keys are private to your account.</p>
 
           <div className="mt-8 space-y-3" aria-busy={Boolean(busy)}>

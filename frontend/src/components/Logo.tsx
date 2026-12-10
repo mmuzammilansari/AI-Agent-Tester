@@ -14,7 +14,7 @@ export function Wordmark() {
     <span className="flex items-center gap-2.5">
       <LogoMark />
       <span className="font-display text-[15px] font-semibold tracking-tight text-ink">
-        Agent<span className="text-mist">Tester</span>
+        Probe<span className="text-mist">lab</span>
       </span>
     </span>
   );

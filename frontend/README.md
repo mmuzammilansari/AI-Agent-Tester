@@ -1,4 +1,6 @@
-# Agent Tester: website (Next.js)
+# Probelab: website (Next.js)
+
+Probelab is the product name shown in the UI. The backend package is still `agent_tester`.
 
 See `../docs/chunk-11-frontend.md` for the pages and API calls, and `../docs/frontend-3d.md` for the
 redesign: design tokens, the 3D robots, the Live Agent Arena, motion and performance.

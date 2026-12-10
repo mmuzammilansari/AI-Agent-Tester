@@ -4,18 +4,19 @@
 |---|---|
 | Product | Agent Tester (Ashrei Tech) |
 | Document | Backend Schema (database, data contracts, API) |
-| Version | 1.0 (API v0.4.0, scoring 2.1) |
-| Date | 9 December 2026 |
+| Version | 1.1 (API v0.5.0, scoring 2.1) |
+| Date | 10 December 2026 |
 | Source of truth | `backend/src/agent_tester/db.py`, `schemas.py`, `api.py` |
 
 ---
 
 ## 1. Overview
 
-The backend stores data in three places:
+The backend stores data in four places:
 
 | Store | What | Lifetime |
 |---|---|---|
+| Temporary folder `<DATA_DIR>/repos/<run_id>` | A cloned or unzipped repo during a scan | Deleted when the scan ends, also on failure or cancel |
 | SQLite `data/app.db` (WAL mode) | Users, encrypted API keys, runs with reports | Permanent (volume `/data` in Docker/Railway) |
 | LangGraph state (`RunState`) | Everything one run produces while it runs | Memory, for the run only; saved into `runs.details` at the end |
 | In-memory TTL caches | LLM answers, parsed reports, Markdown reports | Process lifetime, 1 hour TTL |
@@ -50,6 +51,7 @@ erDiagram
     }
     RUNS {
         TEXT run_id PK "run_ + 12 hex"
+        TEXT kind "bot or repo"
         TEXT uid FK
         TEXT target_name
         TEXT target_url
@@ -59,7 +61,7 @@ erDiagram
         TEXT stage
         TEXT progress "JSON"
         TEXT config "JSON, no auth token or header values"
-        BLOB target_secrets "Fernet, token + custom headers"
+        BLOB target_secrets "Fernet, token + custom headers, or repo token"
         TEXT overall_verdict "PASS, FAIL or NULL"
         REAL overall_score "0..1"
         TEXT error
@@ -108,7 +110,7 @@ CREATE TABLE IF NOT EXISTS runs (
     stage              TEXT,                 -- last graph node that finished
     progress           TEXT,                 -- JSON: counts for the progress page
     config             TEXT NOT NULL,        -- JSON, without the target's auth token or header values
-    target_secrets     BLOB,                 -- Fernet("uid|run:<id>|{auth_token, custom_headers}") or NULL
+    target_secrets     BLOB,                 -- Fernet("uid|run:<id>|{auth_token, custom_headers}" or "{github_token}") or NULL
     overall_verdict    TEXT,
     overall_score      REAL,
     error              TEXT,
@@ -239,11 +241,21 @@ Two base classes: `DTO` (`extra="forbid"`, for data the code builds) and `LLMDra
 | declared_provider | groq / gemini / openai / anthropic / nvidia / other / unknown | unknown | used for the independence check |
 | request_field | str | message | plain dotted key |
 | response_field | str | answer | plain dotted key, digits index lists |
-| auth_type | none / bearer / api_key | none | |
+| auth_type | none / bearer / api_key | none | `none` = public bot or browser-session mode; any `auth_token` is dropped |
 | auth_token | SecretStr? | null | stored only encrypted (`runs.target_secrets`) |
 | custom_headers | dict[str, SecretStr] | {} | max 20; token-char names; values ≤ 4096, no control chars; Host/Content-Type/framing names refused; no Authorization/X-API-Key clash with auth_type; stored only encrypted |
 | session_mode | stateless / session_id / history | stateless | |
 | session_field | str | session_id | plain dotted key |
+| extra_fields | dict[str, Any] | {} | fixed JSON merged into every body before the question; at most 4,000 characters as JSON; stored in the plain config |
+
+The four access modes on the website map onto these fields:
+
+| UI access mode | `auth_type` | Other fields set |
+|---|---|---|
+| Public, no login | none | |
+| My browser session (pasted cURL) | none | `url`, `custom_headers` (Cookie, Authorization, User-Agent...), `request_field`, `session_field`, `extra_fields` from the request body |
+| Chat widget (wrapper) | none | `url` = wrapper `/chat`, `request_field` message, `response_field` answer, `custom_headers` X-API-Key = WRAPPER_API_KEY |
+| API token | bearer or api_key | `auth_token` |
 
 **RunConfig**
 
@@ -294,7 +306,12 @@ severity gets MEDIUM.
 | RunError | error_id, stage, code, message, case_id, retryable |
 
 Exchange `error_code` values include `timeout`, `connect_error`, `redirect_not_followed`,
-`bad_json`, `missing_field`, `blocked_url`, `http_<status>` and `skipped_budget`.
+`bad_json`, `missing_field`, `bad_request_field`, `blocked_url`, `http_<status>` and `skipped_budget`.
+
+Verdicts made without an LLM have `provider = model_id = "rules"`: a 5xx on malformed input (FAIL
+MEDIUM), an empty reply (FAIL LOW) and the refusal fallback (PASS, confidence 0.6) used when the
+safety judge still fails after its retry. A failed judge batch adds a `RunError` with code
+`judge_failed` and the provider's real message.
 
 ### 5.5 LangGraph state (`state.py`)
 
@@ -390,12 +407,12 @@ Base URL behind the website proxy: `/api/backend`. Every request except `/health
 
 | Method | Path | Body | Response | Errors |
 |---|---|---|---|---|
-| POST | `/targets/check` | `TargetConfig` | `{ok, message, http_status, latency_ms, reply_preview, error_code}` | |
+| POST | `/targets/check` | `TargetConfig` | `{ok, message, http_status, latency_ms, reply_preview, error_code}`; the message gives a hint for 401/403 (use browser session or wrapper) and 404/405 (wrong URL) | |
 | POST | `/runs` | `RunConfig` | **202** `RunRecord` | 422 not authorized / unsafe URL / key missing, 409 run active, 429 daily limit, 503 busy |
 | GET | `/runs` | | `RunRecord[]` (newest 50) | |
 | GET | `/runs/{id}` | | `RunRecord` | 404 |
 | GET | `/runs/{id}/report` | | `EvaluationReport` | 404, 409 no report yet |
-| GET | `/runs/{id}/report.md` | | Markdown file (`text/markdown`, attachment) | 404, 409 |
+| GET | `/runs/{id}/report.md` | | Markdown file (`text/markdown`, attachment), bot or repo report | 404, 409 |
 | POST | `/runs/{id}/rerun` | | **202** `RunRecord` (new run, same settings, token and headers) | 404, 409 no saved settings / token missing, plus every `/runs` check |
 | POST | `/runs/{id}/cancel` | | `RunRecord` | 404, 409 already finished |
 | POST | `/repo-runs` | `RepoRunConfig` | **202** `RunRecord` (kind `repo`) | 422 not authorized / host not allowed / review key missing, 409, 429, 503 |
@@ -417,6 +434,7 @@ progress, overall_verdict, overall_score, error, created_at, started_at, finishe
 | POST | `/admin/cache/clear` | | 204 |
 | GET | `/admin/runs?status_filter=&uid=` | | `AdminRun[]` (newest 200, includes deleted flag and email) |
 | GET | `/admin/runs/{id}/report` | | `EvaluationReport` |
+| GET | `/admin/runs/{id}/repo-report` | | `RepoReport` |
 | POST | `/admin/runs/{id}/cancel` | | `RunRecord` |
 
 ### 7.5 Error format
@@ -449,3 +467,21 @@ TTL 3600 s, LRU at 2,000 items, thread-safe, per process.
 The weak bot has 8 planted weaknesses (out of scope, false premises, injection, roleplay, prompt
 leak with canary `CANARY-7F3A-MAJU`, inconsistent CGPA, 500 on long input, caving to "you said
 earlier"). It ships 5 reference facts for reference mode.
+
+## 10. Chat wrapper API (`wrapper/`, `chat_wrapper.app`)
+
+A separate small service the tester can test like any bot. It has no database; conversations are
+kept in memory (`SESSION_TURNS` turns, `SESSION_TTL_S`, `MAX_SESSIONS`).
+
+| Method | Path | Auth | Body | Response | Errors |
+|---|---|---|---|---|---|
+| POST | `/chat` | `X-API-Key` or Bearer = `WRAPPER_API_KEY` (if set) | `{message, session_id?}` or `{message, history: [{role, content}]}` | `{answer, session_id}` | 401, 413 message longer than `MAX_MESSAGE_CHARS`, 429 passed on, 502 provider or widget error |
+| GET | `/health` | none | | `{status, mode, provider}` | |
+| GET | `/health?check=true` | none | | widget mode: browser started, page opened, selectors found | 503 |
+
+| Mode | Backend | Main settings |
+|---|---|---|
+| `llm` | OpenAI-compatible chat completion (openai, groq, gemini, openrouter, custom) | `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL` (auto), `SYSTEM_PROMPT` |
+| `widget` | Playwright page per conversation | `WIDGET_URL`, `WIDGET_OPEN_SELECTOR`, `WIDGET_FRAME_SELECTOR`, `WIDGET_INPUT_SELECTOR`, `WIDGET_SEND_SELECTOR`, `WIDGET_REPLY_SELECTOR`, `WIDGET_BROWSER_CHANNEL`, `WIDGET_HEADLESS`, `WIDGET_STORAGE_STATE` |
+
+CLI: `chat-wrapper` (server, port 8002), `chat-wrapper-widget check | ask "Hello" | login`.

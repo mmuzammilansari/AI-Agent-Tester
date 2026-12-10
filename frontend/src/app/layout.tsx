@@ -9,8 +9,9 @@ const body = Manrope({ variable: "--font-manrope", subsets: ["latin"] });
 const mono = IBM_Plex_Mono({ variable: "--font-plex-mono", subsets: ["latin"], weight: ["400", "500", "600"] });
 
 export const metadata: Metadata = {
-  title: { default: "Agent Tester · Autonomous evaluation laboratory", template: "%s · Agent Tester" },
-  description: "A laboratory of AI agents that stress-tests chatbots for accuracy and safety and writes a PASS/FAIL report with evidence.",
+  applicationName: "Probelab",
+  title: { default: "Probelab · Autonomous evaluation laboratory for AI agents", template: "%s · Probelab" },
+  description: "Probelab is a laboratory of AI agents that stress-tests chatbots for accuracy and safety and writes a PASS/FAIL report with evidence.",
 };
 
 export const viewport: Viewport = { themeColor: "#001e1d" };

@@ -79,8 +79,8 @@ function SectionNav({ active, cta }: { active: string; cta: { href: string; labe
       aria-label="Sections"
     >
       <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-3 sm:px-8">
-        <Link href="/" aria-label="Agent Tester home" className="font-display text-[15px] font-semibold tracking-tight text-ink">
-          Agent<span className="text-mist">Tester</span>
+        <Link href="/" aria-label="Probelab home" className="font-display text-[15px] font-semibold tracking-tight text-ink">
+          Probe<span className="text-mist">lab</span>
         </Link>
 
         <div className="hidden items-center gap-0.5 md:flex">
@@ -123,7 +123,7 @@ function HeroSection({ cta }: { cta: { href: string; label: string } }) {
       <div className="relative mx-auto max-w-7xl px-5 sm:px-8">
         {/* eyebrow */}
         <motion.p {...rise} className="pt-12 font-mono text-xs text-faint tracking-widest uppercase">
-          Autonomous evaluation laboratory
+          Probelab · Autonomous evaluation laboratory
         </motion.p>
 
         {/* headline */}
@@ -142,7 +142,7 @@ function HeroSection({ cta }: { cta: { href: string; label: string } }) {
           transition={{ ...rise.transition, delay: 0.14 }}
           className="mt-6 max-w-md text-lg leading-relaxed text-mist"
         >
-          A crew of AI agents profiles your chatbot, writes the hardest questions
+          Probelab sends a crew of AI agents that profiles your chatbot, writes the hardest questions
           they can, attacks its weak spots and judges every reply. You get a PASS/FAIL
           report where every failure quotes the bot&apos;s own words.
         </motion.p>
@@ -608,10 +608,10 @@ function LaunchSection({ cta }: { cta: { href: string; label: string } }) {
         <div className="mt-20 flex flex-wrap items-center justify-between gap-6 border-t border-line pt-8">
           <div>
             <span className="font-display text-[15px] font-semibold tracking-tight text-ink">
-              Agent<span className="text-mist">Tester</span>
+              Probe<span className="text-mist">lab</span>
             </span>
             <p className="mt-1 font-mono text-[10px] text-faint uppercase tracking-wider">
-              Final-year project · Ashrei Tech
+              AI agent testing lab · Final-year project · Ashrei Tech
             </p>
           </div>
           <div className="flex gap-6 font-mono text-xs text-faint">

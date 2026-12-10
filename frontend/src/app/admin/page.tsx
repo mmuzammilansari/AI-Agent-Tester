@@ -30,7 +30,7 @@ export default function AdminPage() {
       <PageHeader
         eyebrow="Administration"
         title="Control room"
-        intro="Everything happening on this Agent Tester server."
+        intro="Everything happening on this Probelab server."
         actions={
           <div role="tablist" aria-label="Admin sections" className="flex rounded-tile border border-line bg-lab-panel p-1 text-sm">
             {(["overview", "users", "runs"] as Tab[]).map((t) => (

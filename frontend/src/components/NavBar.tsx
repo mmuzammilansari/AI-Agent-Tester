@@ -17,8 +17,8 @@ export function NavBar() {
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex max-w-6xl items-center gap-6 px-4 py-3">
         <Link href="/" className="flex items-center gap-2 font-semibold text-slate-900">
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-600 text-sm text-white">AT</span>
-          Agent Tester
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-indigo-600 text-sm text-white">PL</span>
+          Probelab
         </Link>
         {user && (
           <nav className="flex gap-1 text-sm">

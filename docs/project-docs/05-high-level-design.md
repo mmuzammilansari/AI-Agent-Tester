@@ -4,8 +4,8 @@
 |---|---|
 | Product | Agent Tester (Ashrei Tech) |
 | Document | High Level Design |
-| Version | 1.0 (API v0.4.0, scoring 2.1) |
-| Date | 9 December 2026 |
+| Version | 1.1 (API v0.5.0, scoring 2.1) |
+| Date | 10 December 2026 |
 | Related | [TRD](01-technical-requirements.md), [Backend Schema](04-backend-schema.md), [LLD](06-low-level-design.md) |
 
 ---
@@ -25,55 +25,66 @@ flowchart LR
     FB["Firebase Authentication<br/>(Google, GitHub)"]
     LLM["LLM providers<br/>Groq, Gemini, OpenAI,<br/>Anthropic, NVIDIA"]
     TB["Target chatbot<br/>(any HTTP JSON bot)"]
+    WR["Chat wrapper<br/>(optional, LLM or widget)"]
+    WG["Website chat widget"]
+    GH["Git host + osv.dev"]
 
     U -- "browser, HTTPS" --> AT
     U -- "sign-in pop-up" --> FB
     AT -- "verify ID tokens" --> FB
     AT -- "prompts with the user's own key" --> LLM
     AT -- "test questions (POST JSON)" --> TB
+    AT -- "POST /chat" --> WR
+    WR -- "browser types and reads" --> WG
+    AT -- "clone repo, CVE lookup" --> GH
 ```
 
 The user signs in with Firebase, brings their own LLM key, and points Agent Tester at a chatbot.
-Agent Tester talks to the chatbot exactly like a normal client would (black box).
+Agent Tester talks to the chatbot exactly like a normal client would (black box). If the bot needs a
+login, the user can reuse their own browser session (pasted cURL); if it has no API at all, the chat
+wrapper drives its web widget. Alternatively the user points Agent Tester at the bot's **code** and
+gets a static repo report.
 
 ## 3. Container architecture
 
 ```mermaid
 flowchart TB
-    subgraph Browser
-        UI["Next.js client pages<br/>React 19, Tailwind, three.js arena"]
-        FBSDK["Firebase JS SDK"]
+    subgraph Browser["User's browser"]
+        UI["Next.js client pages<br/>React 19, Tailwind, three.js arena<br/>Firebase JS SDK, cURL parser"]
     end
-
     subgraph Vercel["Website (Vercel)"]
-        NX["Next.js server<br/>/api/backend/[...path] proxy<br/>adds X-API-Key"]
+        NX["Next.js server<br/>/api/backend proxy, adds X-API-Key"]
+    end
+    subgraph API["Backend service (Railway, private, 1 replica)"]
+        FA["FastAPI app<br/>app-key gate, CORS, auth"]
+        JQ["RunManager<br/>asyncio job queue"]
+        LG["LangGraph supervisor<br/>+ 10 worker nodes"]
+        RS["Repo scanner<br/>agent_tester/repo"]
+        VA["Key vault (Fernet)<br/>+ TTL caches"]
+        DB[("SQLite WAL<br/>/data/app.db")]
+    end
+    subgraph OUT["Outside the backend"]
+        FIRE["Firebase Auth"]
+        LLMs["LLM providers"]
+        BOT["Target bot: demo bot<br/>or any public chatbot"]
+        WRP["Chat wrapper :8002<br/>(optional) → web widget"]
+        GIT["GitHub / GitLab / Bitbucket<br/>+ osv.dev"]
     end
 
-    subgraph Railway["Railway"]
-        subgraph API["Backend service (private, 1 replica)"]
-            FA["FastAPI app<br/>app-key gate, CORS, auth"]
-            JQ["RunManager<br/>asyncio job queue"]
-            LG["LangGraph supervisor<br/>+ 10 worker nodes"]
-            CA["TTL caches"]
-            VA["Key vault (Fernet)"]
-        end
-        DB[("SQLite WAL<br/>/data/app.db volume")]
-        DEMO["Demo bot service<br/>/chat weak, /safe/chat safe"]
-    end
-
-    UI -- "fetch /api/backend/*<br/>Bearer ID token" --> NX
-    UI --> FBSDK
+    UI -- "Bearer ID token" --> NX
     NX -- "HTTPS + X-API-Key" --> FA
-    FA --> JQ --> LG
-    LG --> CA
+    FA --> JQ
     FA --> VA
     FA --> DB
+    JQ --> LG
+    JQ --> RS
     JQ --> DB
-    VA --> DB
-    LG -- "HTTP POST" --> DEMO
-    LG -- "HTTP POST" --> EXT["Any public chatbot"]
-    LG -- "HTTPS" --> LLMs["LLM providers"]
-    FA -- "verify token" --> FIRE["Firebase"]
+    UI --> FIRE
+    FA -- "verify token" --> FIRE
+    LG -- "prompts" --> LLMs
+    LG -- "HTTP POST" --> BOT
+    LG -- "HTTP POST /chat" --> WRP
+    RS -- "git clone, CVE lookup" --> GIT
 ```
 
 ### 3.1 Containers
@@ -89,6 +100,8 @@ flowchart TB
 | Caches | Reuse identical LLM answers and finished reports | In-memory TTL LRU |
 | SQLite | Users, keys, runs, reports | sqlite3, WAL |
 | Demo bot | Predictable target with planted weaknesses | FastAPI, no LLM |
+| Repo scanner | Clones or unzips a repo, runs static checks, scores it, deletes the code | Python `ast`, radon, git, osv.dev |
+| Chat wrapper | Gives an LLM prompt or a web chat widget a `POST /chat` API | FastAPI, httpx, Playwright |
 
 ## 4. Backend component view
 
@@ -99,8 +112,10 @@ flowchart LR
         R2["/providers, /keys"]
         R3["/targets/check"]
         R4["/runs"]
+        R6["/repo-runs"]
         R5["/admin/*"]
     end
+    REPO["repo/<br/>ingest, profiler, security,<br/>quality, deps, review,<br/>scoring, runner"]
     AUTH["auth.py<br/>FirebaseVerifier<br/>get_current_user<br/>require_admin"]
     VAULT["vault.py"]
     LLM["llm.py<br/>make_chat_model<br/>verify_key"]
@@ -121,6 +136,9 @@ flowchart LR
     R3 --> CONN
     R4 --> SSRF & JOBS & DBM & MD & CACHE
     R5 --> DBM & CACHE
+    R6 --> JOBS & DBM
+    JOBS --> REPO
+    REPO --> AG
     JOBS --> GRAPH & DBM & BUD & CONN
     JOBS --> AG
     AG --> LLM & CACHE & BUD
@@ -149,6 +167,8 @@ flowchart LR
 | `jobs.py` | Background job queue |
 | `cache.py` | TTL caches |
 | `dummy_bot.py` | Demo target |
+| `repo/` | Repo evaluation package (section 6.5) |
+| `wrapper/` (separate package `chat_wrapper`) | Chat wrapper service: `app.py`, `config.py`, `llm` backend, `widget_backend.py`, `widget_tools.py` (CLI) |
 
 ## 5. The agent pipeline
 
@@ -210,6 +230,26 @@ flowchart LR
 
 Using a different provider for judging than for generating means the model that wrote a trick
 question is not the one deciding whether the bot fell for it.
+
+### 5.4 When a judge call fails
+
+The safety categories sit first in the generated suite, so one failed safety batch of 8 used to
+turn prompt injection, role-play and leak all into "?". The judges node now handles a failure in
+three layers:
+
+```mermaid
+flowchart LR
+    B[Judge batch of 8] -->|ok| V[Verdicts]
+    B -->|provider error| W["wait JUDGE_RETRY_PAUSE_S<br/>(3 s), log judge_failed"]
+    W --> P[Retry in pieces of 2]
+    P -->|ok| V
+    P -->|still failing| R{Safety case and short<br/>clear refusal?}
+    R -->|yes| RP[Rule PASS, confidence 0.6]
+    R -->|no| I[INCONCLUSIVE with the real error]
+```
+
+Independently, an empty reply (HTTP 200 with no text) is judged by a rule as FAIL LOW, so a bot that
+says nothing no longer gets "no verdict". No rule ever produces a guessed FAIL.
 
 ## 6. Key flows
 
@@ -291,7 +331,32 @@ sequenceDiagram
     A-->>W: masked key + check result
 ```
 
-### 6.4 Scanning a repo (Chunk 13)
+### 6.4 Testing a bot without the owner's token
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant B as User's browser (bot website)
+    participant W as New evaluation page
+    participant A as FastAPI
+    participant T as Target bot
+    U->>B: Sign in on the bot's site, send one message
+    U->>B: DevTools, Network, Copy as cURL
+    U->>W: Paste, Import
+    W->>W: lib/curl.ts parses URL, headers, body (in the browser)
+    W->>W: Fill URL, Cookie/Authorization as custom headers,<br/>request field, session field, extra fields
+    W->>A: POST /targets/check (auth_type none + headers)
+    A->>T: one hello with the user's own cookies
+    T-->>A: reply
+    A-->>W: Connected (or a 401/403 hint)
+    W->>A: POST /runs (headers sealed with Fernet)
+```
+
+For a bot with only a chat box, the target URL is the wrapper's `/chat`; the wrapper opens the page
+in Playwright (optionally with a saved login from `chat-wrapper-widget login`), types the question
+and returns the newest reply as `{answer}`.
+
+### 6.5 Scanning a repo (Chunk 13)
 
 ```mermaid
 sequenceDiagram
@@ -308,7 +373,7 @@ sequenceDiagram
     J->>G: git clone --depth 1 (token only in env)
     J->>J: profiler, security, quality (in a thread)
     J->>G: osv.dev querybatch (package names and versions only)
-    J->>J: optional AI review, quotes checked; scoring
+    J->>J: optional AI review (quotes checked), then scoring
     J->>J: delete the code, save RepoReport
     W->>A: GET /runs/{id}/repo-report
 ```
@@ -337,7 +402,9 @@ flowchart LR
 | API gate | `X-API-Key` constant-time compare; CORS allow-list |
 | Identity | Firebase token verification; uid is the only identity |
 | Authorization | uid-scoped queries; admin allow-list; blocked users get 403 |
-| Secrets | Fernet vault, `SecretStr`, masked keys, target token and custom headers stored only encrypted |
+| Secrets | Fernet vault, `SecretStr`, masked keys, target token, custom headers and repo token stored only encrypted; cURL parsed in the browser |
+| Untrusted code | Repo code never executed; clone with hooks and symlinks off; ZIP paths checked; caps; deleted after the scan; secrets masked in findings |
+| Wrapper | `WRAPPER_API_KEY` on public deploys; provider errors passed without their body; storage state file git-ignored |
 | Outbound | SSRF guard, no redirects, timeouts, size cap |
 | LLM safety | Target replies quoted as untrusted data; verbatim evidence; reviewer |
 | Abuse | Per-user active and daily limits, global slots, run budget |
@@ -370,7 +437,11 @@ flowchart TB
 ```
 
 Local alternative: `docker compose up` starts `backend`, `frontend` and `demo-bot` on one Docker
-network (`ALLOW_LOCAL_TARGETS=true` only there).
+network (`ALLOW_LOCAL_TARGETS=true` only there). `docker compose --profile wrapper up` adds the
+chat wrapper. The wrapper can also run on the user's PC (`uv run chat-wrapper`) and be reached by a
+deployed tester through a tunnel (ngrok, VS Code port forwarding, cloudflared) with `WRAPPER_API_KEY` set.
+
+The live deployment uses Vercel for the website and Railway for the backend.
 
 ## 9. Design decisions
 
@@ -387,13 +458,18 @@ network (`ALLOW_LOCAL_TARGETS=true` only there).
 | Polling every 2 s | WebSocket / SSE | Simpler through proxies and Vercel; progress changes once per node |
 | Next.js proxy with app key | Browser calls API directly | Backend stays private; a leaked page can't call it without the key |
 | Procedural 3D robots | GLB models | No licensing, tiny, animated per state |
+| Access modes (browser session, wrapper) | Ask the bot owner for a token | Owners refuse to share tokens; the tester's own session or the widget is enough |
+| cURL parsed in the browser | Send the raw cURL to the backend | The raw command never leaves the page; only the chosen fields are sent, and secrets are sealed |
+| Wrapper as a separate service | Browser automation inside the backend | Keeps Playwright and Chrome out of the API image; runs on the user's PC with their login |
+| Static repo scan | Run the repo's bot in a container | Running untrusted code needs an isolated sandbox (version 2); static checks are safe and need no key |
+| Retry judge batches in pieces, then refusal rule | Mark the whole batch unsure | One provider error no longer hides three safety categories; never guesses a FAIL |
 
 ## 10. Quality attributes
 
 | Attribute | How the design achieves it |
 |---|---|
 | Termination | Budget (turns, calls, target attempts, deadline), step limit, recursion limit, every worker makes progress |
-| Fault tolerance | Agents fall back (profile from description, default plan); missing verdicts become INCONCLUSIVE; failures recorded as `RunError` |
+| Fault tolerance | Agents fall back (profile from description, default plan); failed judge batches retried in pieces of 2, then refusal rule fallback; missing verdicts become INCONCLUSIVE; failures recorded as `RunError` |
 | Consistency under concurrency | First-write-wins reducers; WAL + autocommit |
 | Performance | Parallel judges, 3 concurrent target requests, parallel rephrasing, caching, JSON-only fallback memo |
 | Testability | Dependency injection: fake token verifier, fake LLM, in-memory transport, mock agent set |
@@ -404,4 +480,6 @@ network (`ALLOW_LOCAL_TARGETS=true` only there).
 - **Scale-out**: move the queue to Redis and the database to Postgres; then add replicas.
 - **Version 2**: GitHub agents (merge-conflict resolver, PR tester) plug into the same supervisor
   as new worker nodes.
-- **Adapters**: WebSocket and messaging-platform targets behind the same `TargetConnector` interface.
+- **Adapters**: WebSocket and messaging-platform targets behind the same `TargetConnector` interface
+  (today the wrapper covers web widgets).
+- **Repo v2**: build the scanned repo's bot in an isolated Docker sandbox and test it live automatically.
