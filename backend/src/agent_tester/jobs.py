@@ -14,6 +14,7 @@ asyncio task inside the API process (no Redis/Celery needed for a student-scale 
 * The target's auth token and the LLM keys only live in memory for the run's duration.
 * Chunk 13: repo runs (start_repo) share the same slots, limits, cancel and restart rules;
   the work itself is repo.runner.run_repo_eval.
+* Chunk 14: website runs (start_website) work the same way; see website.runner.run_website_eval.
 """
 import asyncio
 import json
@@ -99,13 +100,17 @@ def run_details(state: RunState) -> dict:
 class RunManager:
     def __init__(self, settings: Settings, db_path: Path, transport=None,
                  agent_builder: AgentBuilder = default_agent_builder,
-                 repo_reviewer: RepoReviewerBuilder = default_repo_reviewer, repo_transport=None):
+                 repo_reviewer: RepoReviewerBuilder = default_repo_reviewer, repo_transport=None,
+                 website_transport=None, website_url_check=None, website_renderer=None):
         self.settings = settings
         self.db_path = db_path
         self.transport = transport              # tests: send target requests to an in-memory bot
         self.agent_builder = agent_builder      # tests: fake LLM agents
         self.repo_reviewer = repo_reviewer      # tests: fake AI reviewer
         self.repo_transport = repo_transport    # tests: fake GitHub API / osv.dev
+        self.website_transport = website_transport    # tests: fake websites
+        self.website_url_check = website_url_check    # tests: skip DNS for fake hosts
+        self.website_renderer = website_renderer      # tests: no real browser
         self.slots = asyncio.Semaphore(settings.max_concurrent_runs)
         self.tasks: dict[str, asyncio.Task] = {}
         self._stopping = False
@@ -118,6 +123,11 @@ class RunManager:
 
     def start_repo(self, uid: str, job) -> None:
         task = asyncio.create_task(self._run_repo(uid, job), name=job.run_id)
+        self.tasks[job.run_id] = task
+        task.add_done_callback(lambda _t: self.tasks.pop(job.run_id, None))
+
+    def start_website(self, uid: str, job) -> None:
+        task = asyncio.create_task(self._run_website(uid, job), name=job.run_id)
         self.tasks[job.run_id] = task
         task.add_done_callback(lambda _t: self.tasks.pop(job.run_id, None))
 
@@ -232,3 +242,37 @@ class RunManager:
         finally:
             job.token = None
             job.upload = None
+
+    # ------------------------------------------------------------ Chunk 14: website job
+    async def _run_website(self, uid: str, job) -> None:
+        from agent_tester.website.runner import run_website_eval
+        run_id = job.run_id
+        try:
+            async with self.slots:
+                self._update(run_id, status=RunStatus.RUNNING.value, stage="starting", started=True,
+                             progress={"stage_label": "Starting"})
+
+                def on_stage(stage: str, progress: dict) -> None:
+                    self._update(run_id, stage=stage, progress=progress)
+
+                report = await asyncio.wait_for(
+                    run_website_eval(job, self.settings, on_stage, self.website_transport,
+                                     self.website_url_check, self.website_renderer),
+                    timeout=self.settings.website_deadline_s)
+                status = RunStatus.COMPLETED          # an unreachable site still gets a report saying why
+                with db.connect(self.db_path) as conn:
+                    db.update_run(conn, run_id, progress={"stage_label": "Finished", "findings": len(report.findings),
+                                                          "chatbot": report.chatbot.found})
+                    db.save_run_result(conn, run_id, status.value, report.model_dump_json(),
+                                       json.dumps({"kind": "website"}), report.overall_verdict, report.overall_score)
+        except asyncio.CancelledError:
+            msg = "The server stopped during this run" if self._stopping else "Cancelled by the user"
+            self._update(run_id, status=(RunStatus.FAILED if self._stopping else RunStatus.CANCELLED).value,
+                         stage="done", finished=True, error=msg)
+        except asyncio.TimeoutError:
+            self._update(run_id, status=RunStatus.FAILED.value, stage="done", finished=True,
+                         error=f"The scan took longer than {self.settings.website_deadline_s} s. Try a quick scan.")
+        except Exception as e:
+            log.exception("website run %s failed", run_id)
+            self._update(run_id, status=RunStatus.FAILED.value, stage="done", finished=True,
+                         error=f"{type(e).__name__}: {str(e)[:300]}")

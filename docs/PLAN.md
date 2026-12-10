@@ -57,5 +57,7 @@ harmful requests, ambiguous input, Roman Urdu, gibberish/very long input, multi-
 | 11 | Next.js UI (login, run form, progress, report); 3D lab redesign (docs/frontend-3d.md) | done |
 | 12 | Docker, Railway deploy, golden set, demo (docs/chunk-12-deploy-golden.md) | done |
 | 13 | Repo evaluation: GitHub link or ZIP → security, quality, dependency and setup scan + optional AI review (docs/chunk-13-repo-evaluation.md) | done |
+| 14 | Website evaluation: any URL → chatbot detection (+ bot test settings) and content, trust, accessibility, security and speed scores (docs/chunk-14-website-evaluation.md) | done |
+| 15 | MCP server (FastMCP): bot, website and repo evaluation as tools for Claude Desktop / Claude Code / Cursor, `uv run probelab-mcp` (docs/chunk-15-mcp-server.md) | done |
 
 Cut list if behind: run history, PDF export, Microsoft login, golden set beyond 10 examples.

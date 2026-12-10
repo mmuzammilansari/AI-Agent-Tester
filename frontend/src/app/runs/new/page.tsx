@@ -1,6 +1,8 @@
 "use client";
-// New evaluation. Two tabs: "Evaluate bot" (a guided setup in five steps that builds the
-// RunConfig for POST /runs) and "Evaluate repo" (Chunk 13, RepoRunForm: POST /repo-runs).
+// New evaluation. Three tabs: "Evaluate bot" (a guided setup in five steps that builds the
+// RunConfig for POST /runs), "Evaluate repo" (Chunk 13, RepoRunForm: POST /repo-runs) and
+// "Evaluate website" (Chunk 14, WebsiteRunForm: POST /website-runs). ?from=<website run id>
+// fills the bot setup with the chatbot that a website check found.
 // Bot setup: as before. The server checks everything again (authorized box, SSRF guard, saved keys,
 // limits), so this page only helps. The target robot on the right reacts to the real
 // connection check.
@@ -11,13 +13,14 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Portrait } from "@/components/lab/Portrait";
 import { RepoRunForm } from "@/components/RepoRunForm";
+import { WebsiteRunForm } from "@/components/WebsiteRunForm";
 import { Alert, Button, Card, EmptyState, Field, inputClass, LinkButton, PageHeader, PageLoading } from "@/components/ui";
 import type { RobotState } from "@/lib/agents";
 import { api, errorMessage, post } from "@/lib/api";
 import { useRequireAuth } from "@/lib/auth";
 import { parseCurl } from "@/lib/curl";
 import type {
-  ProviderId, ProviderInfo, ReferenceFact, RunConfig, RunRecord, StoredKey, TargetCheckResult, TargetConfig,
+  ProviderId, ProviderInfo, ReferenceFact, RunConfig, RunRecord, StoredKey, TargetCheckResult, TargetConfig, WebsiteReport,
 } from "@/lib/types";
 
 const EMPTY_TARGET: TargetConfig = {
@@ -93,22 +96,24 @@ function NewRunTabs() {
   const { user } = useRequireAuth();
   const router = useRouter();
   const params = useSearchParams();
-  const mode = params.get("mode") === "repo" ? "repo" : "bot";
+  const m = params.get("mode");
+  const mode = m === "repo" ? "repo" : m === "website" ? "website" : "bot";
   if (!user) return <PageLoading />;
   const tabs = [["bot", "Evaluate bot", <Bot key="b" size={15} aria-hidden />, "Send test questions to a running chatbot"],
-                ["repo", "Evaluate repo", <FolderGit2 key="r" size={15} aria-hidden />, "Scan the code: no API key needed"]] as const;
+                ["repo", "Evaluate repo", <FolderGit2 key="r" size={15} aria-hidden />, "Scan the code: no API key needed"],
+                ["website", "Evaluate website", <Globe key="w" size={15} aria-hidden />, "Any URL: finds a chatbot and checks the site itself, no API key needed"]] as const;
   return (
     <div className="space-y-5">
       <div role="tablist" aria-label="What to evaluate" className="inline-flex flex-wrap gap-1 rounded-panel border border-line bg-lab-panel p-1">
         {tabs.map(([id, label, icon, hint]) => (
           <button key={id} role="tab" type="button" aria-selected={mode === id} title={hint}
-            onClick={() => router.replace(id === "repo" ? "/runs/new?mode=repo" : "/runs/new")}
+            onClick={() => router.replace(id === "bot" ? "/runs/new" : `/runs/new?mode=${id}`)}
             className={`inline-flex items-center gap-2 rounded-tile px-4 py-2 text-sm font-semibold transition ${mode === id ? "bg-amber text-amber-ink" : "text-mist hover:bg-lab-raised hover:text-ink"}`}>
             {icon} {label}
           </button>
         ))}
       </div>
-      {mode === "repo" ? <RepoRunForm /> : <NewRun />}
+      {mode === "repo" ? <RepoRunForm /> : mode === "website" ? <WebsiteRunForm /> : <NewRun />}
     </div>
   );
 }
@@ -116,7 +121,10 @@ function NewRunTabs() {
 function NewRun() {
   const { user } = useRequireAuth();
   const router = useRouter();
-  const demo = useSearchParams().get("demo") === "1";
+  const search = useSearchParams();
+  const demo = search.get("demo") === "1";
+  const fromSite = search.get("from");
+  const [prefilled, setPrefilled] = useState<string | null>(null);
   const [keys, setKeys] = useState<StoredKey[] | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [target, setTarget] = useState<TargetConfig>(demo ? DEMO_TARGET : EMPTY_TARGET);
@@ -147,6 +155,32 @@ function NewRun() {
       })
       .catch((e) => setError(errorMessage(e)));
   }, [user]);
+
+  // "Test this bot" on a website report: fill the setup with what the website check found.
+  useEffect(() => {
+    if (!user || !fromSite) return;
+    api<WebsiteReport>(`/runs/${encodeURIComponent(fromSite)}/website-report`)
+      .then((rep) => {
+        const b = rep.chatbot;
+        if (!b.found) return;
+        if (b.access === "widget" || !b.suggested_target) {
+          setAccessState("wrapper");
+          setTarget({ ...EMPTY_TARGET, name: `${rep.site_name} chat widget`.slice(0, 80), description: `Chat widget on ${rep.site_name}`,
+                      url: WRAPPER_URL, session_mode: "session_id" });
+          setHeaders([{ name: "X-API-Key", value: "" }]);
+          setExtraText("");
+        } else {
+          const { extra_fields, ...st } = b.suggested_target;
+          setTarget({ ...EMPTY_TARGET, ...st, auth_type: "none" });
+          setExtraText(extra_fields && Object.keys(extra_fields).length ? JSON.stringify(extra_fields, null, 2) : "");
+          setAccessState(b.needs_login ? "browser" : "public");
+        }
+        setPrefilled(rep.site_name);
+        setCheck(null);
+      })
+      .catch((e) => setError(errorMessage(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, fromSite]);
 
   const setHeaderRows = (rows: HeaderRow[]) => {
     setHeaders(rows);
@@ -235,7 +269,7 @@ function NewRun() {
         <PageHeader eyebrow="New evaluation" title="First, connect a model" />
         <EmptyState icon={<Plug size={28} />} title="The crew needs an LLM key" action={<LinkButton href="/keys">Add a key</LinkButton>}>
           The testing agents run on your own key. Groq and Gemini have free keys.
-          {" "}No key? You can still <Link href="/runs/new?mode=repo" className="underline">scan a code repo</Link>.
+          {" "}No key? You can still <Link href="/runs/new?mode=website" className="underline">check a website</Link> or <Link href="/runs/new?mode=repo" className="underline">scan a code repo</Link>.
         </EmptyState>
       </div>
     );
@@ -268,6 +302,13 @@ function NewRun() {
           </Button>
         }
       />
+
+      {prefilled && (
+        <Alert kind="success">
+          Filled in from the website check of <strong>{prefilled}</strong>. Press Check connection on the next steps to confirm,
+          {access === "wrapper" ? " start the chat-wrapper in widget mode with the settings from the report first," : ""} then pick the models and start.
+        </Alert>
+      )}
 
       <nav aria-label="Setup steps">
         <ol className="grid grid-cols-5 gap-1.5">

@@ -1,7 +1,7 @@
 "use client";
 // Overview: real numbers from your runs, a miniature lab that mirrors any running evaluation,
 // recent runs, score history and quick actions.
-import { ArrowRight, FlaskConical, FolderGit2, KeyRound, Plus, Sparkles } from "lucide-react";
+import { ArrowRight, FlaskConical, FolderGit2, Globe, KeyRound, Plus, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { AnimatedNumber } from "@/components/AnimatedNumber";
@@ -25,9 +25,9 @@ export default function Dashboard() {
     if (user) api<StoredKey[]>("/keys").then(setKeys).catch((e) => setKeyError(errorMessage(e)));
   }, [user]);
 
-  // The 3D lab mirrors bot runs; a running repo scan is shown as a card instead.
-  const live = runs?.find((r) => !FINISHED.includes(r.status) && r.kind !== "repo") ?? null;
-  const liveRepo = runs?.find((r) => !FINISHED.includes(r.status) && r.kind === "repo") ?? null;
+  // The 3D lab mirrors bot runs; a running repo scan or website check is shown as a card instead.
+  const live = runs?.find((r) => !FINISHED.includes(r.status) && r.kind === "bot") ?? null;
+  const liveRepo = runs?.find((r) => !FINISHED.includes(r.status) && r.kind !== "bot") ?? null;
   const arena = useMemo(
     () => live
       ? arenaState({ stage: live.stage, status: live.status, stepsDone: live.progress.steps_done ?? [] })
@@ -53,6 +53,7 @@ export default function Dashboard() {
         intro="Every evaluation here is private to your account."
         actions={
           <>
+            <LinkButton href="/runs/new?mode=website" variant="secondary"><Globe size={16} aria-hidden /> Check a website</LinkButton>
             <LinkButton href="/runs/new?mode=repo" variant="secondary"><FolderGit2 size={16} aria-hidden /> Scan a repo</LinkButton>
             <LinkButton href="/runs/new"><Plus size={16} aria-hidden /> New evaluation</LinkButton>
           </>
@@ -112,14 +113,15 @@ export default function Dashboard() {
             <div className="space-y-4">
               {liveRepo ? (
                 <Link href={`/runs/${liveRepo.run_id}`} className="flex items-center gap-3 rounded-tile border border-amber/40 bg-amber/5 p-3 text-sm">
-                  <FolderGit2 size={17} className="text-amber" aria-hidden />
-                  <span className="min-w-0 flex-1"><strong className="text-ink">Scanning {liveRepo.target_name}</strong><span className="block text-xs text-mist">{liveRepo.progress.stage_label ?? "Working"}</span></span>
+                  {liveRepo.kind === "website" ? <Globe size={17} className="text-amber" aria-hidden /> : <FolderGit2 size={17} className="text-amber" aria-hidden />}
+                  <span className="min-w-0 flex-1"><strong className="text-ink">{liveRepo.kind === "website" ? "Checking" : "Scanning"} {liveRepo.target_name}</strong><span className="block text-xs text-mist">{liveRepo.progress.stage_label ?? "Working"}</span></span>
                   <ArrowRight size={15} className="text-faint" aria-hidden />
                 </Link>
               ) : <p className="text-sm text-mist">No evaluation is running. The crew is standing by.</p>}
               <div className="grid gap-2">
                 <QuickAction href="/runs/new" icon={<FlaskConical size={17} />} title="New evaluation" text="Point the crew at a chatbot endpoint." />
                 <QuickAction href="/runs/new?mode=repo" icon={<FolderGit2 size={17} />} title="Scan a code repo" text="Security, quality and dependency check. No key needed." />
+                <QuickAction href="/runs/new?mode=website" icon={<Globe size={17} />} title="Check a website" text="Finds its chatbot and scores the site itself. No key needed." />
                 <QuickAction href="/runs/new?demo=1" icon={<Sparkles size={17} />} title="Try the demo bot" text="Pre-fills the local MAJU Helper (run uv run dummy-bot)." />
                 <QuickAction href="/keys" icon={<KeyRound size={17} />} title="Manage API keys" text={`${keys.length} provider${keys.length === 1 ? "" : "s"} connected.`} />
               </div>

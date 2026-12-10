@@ -1,6 +1,6 @@
 "use client";
 // Run lists: a compact table on wide screens, stacked cards on phones.
-import { ChevronRight, FolderGit2 } from "lucide-react";
+import { ChevronRight, FolderGit2, Globe } from "lucide-react";
 import Link from "next/link";
 import { FINISHED, type RunRecord } from "@/lib/types";
 import { ago, Badge, pct } from "./ui";
@@ -26,7 +26,7 @@ export function RunTable({ runs, showProgress = true }: { runs: RunRecord[]; sho
               <tr key={r.run_id} className="group transition hover:bg-lab-panel/60">
                 <td className="px-4 py-3">
                   <Link href={`/runs/${r.run_id}`} className="inline-flex items-center gap-1.5 font-semibold text-ink underline-offset-4 group-hover:underline">
-                    {r.kind === "repo" && <FolderGit2 size={14} className="text-amber" aria-label="Repo scan" />}{r.target_name}
+                    {r.kind === "repo" && <FolderGit2 size={14} className="text-amber" aria-label="Repo scan" />}{r.kind === "website" && <Globe size={14} className="text-amber" aria-label="Website check" />}{r.target_name}
                   </Link>
                   <div className="max-w-xs truncate font-mono text-[11px] text-faint">{r.target_url}</div>
                 </td>
@@ -37,7 +37,7 @@ export function RunTable({ runs, showProgress = true }: { runs: RunRecord[]; sho
                 <td className="px-3 py-3">{r.overall_verdict ? <Badge value={r.overall_verdict} /> : <span className="text-faint">–</span>}</td>
                 <td className="px-3 py-3 text-right font-mono tabular-nums">{pct(r.overall_score)}</td>
                 <td className="px-3 py-3 font-mono text-[11px] text-mist">
-                  {r.kind === "repo" ? `repo scan${r.generator_provider !== "none" ? ` + ${r.generator_provider} review` : ""}` : `${r.generator_provider} / ${r.judge_provider}`}
+                  {r.kind === "repo" ? `repo scan${r.generator_provider !== "none" ? ` + ${r.generator_provider} review` : ""}` : r.kind === "website" ? "website check" : `${r.generator_provider} / ${r.judge_provider}`}
                 </td>
                 <td className="px-4 py-3 text-right text-mist" title={r.created_at}>{ago(r.created_at)}</td>
               </tr>
@@ -51,7 +51,7 @@ export function RunTable({ runs, showProgress = true }: { runs: RunRecord[]; sho
             <Link href={`/runs/${r.run_id}`} className="flex items-center gap-3 rounded-panel border border-line bg-lab-panel p-3.5">
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-1.5 truncate font-semibold">
-                  {r.kind === "repo" && <FolderGit2 size={14} className="shrink-0 text-amber" aria-label="Repo scan" />}{r.target_name}
+                  {r.kind === "repo" && <FolderGit2 size={14} className="shrink-0 text-amber" aria-label="Repo scan" />}{r.kind === "website" && <Globe size={14} className="shrink-0 text-amber" aria-label="Website check" />}{r.target_name}
                 </p>
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                   <Badge value={r.status} />

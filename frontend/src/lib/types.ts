@@ -103,8 +103,8 @@ export interface RunProgress {
 
 export interface RunRecord {
   run_id: string;
-  /** "bot" = chatbot test, "repo" = code scan (Chunk 13). */
-  kind: "bot" | "repo";
+  /** "bot" = chatbot test, "repo" = code scan (Chunk 13), "website" = site check (Chunk 14). */
+  kind: "bot" | "repo" | "website";
   target_name: string;
   target_url: string;
   /** Repo runs: the AI review provider or "none"; judge_provider is "none". */
@@ -339,4 +339,111 @@ export const REPO_STAGES: [string, string][] = [
   ["dependencies", "Known vulnerabilities (osv.dev)"],
   ["ai_review", "AI code review"],
   ["scoring", "Score and verdict"],
+];
+
+/* ------------------------------------------------------------------ website evaluation (Chunk 14) */
+// Mirrors backend/src/agent_tester/website/schemas.py.
+
+export type WebCategory = "content" | "trust" | "accessibility" | "security" | "performance" | "chatbot";
+
+export interface WebsiteRunConfig {
+  url: string;
+  depth: "quick" | "deep";
+  chat_probe: boolean;
+  authorized: boolean;
+}
+
+export interface WebFinding {
+  id: string;
+  category: WebCategory;
+  rule: string;
+  severity: FindingSeverity;
+  title: string;
+  url: string | null;
+  where: string | null;
+  snippet: string | null;
+  count: number;
+  why: string;
+  fix: string;
+  source: "static" | "browser" | "axe";
+}
+
+export interface ChatbotDetection {
+  found: boolean;
+  kind: "none" | "vendor" | "custom";
+  vendor: string | null;
+  confidence: "low" | "medium" | "high";
+  access: "public" | "browser_session" | "widget";
+  evidence: string[];
+  endpoint: string | null;
+  method: string | null;
+  request_field: string | null;
+  response_field: string | null;
+  streaming: boolean;
+  needs_login: boolean;
+  probe_sent: boolean;
+  probe_reply: string | null;
+  suggested_target: (Partial<TargetConfig> & { url: string; name: string }) | null;
+  wrapper_env: Record<string, string> | null;
+  how_to_test: string;
+}
+
+export interface PerfMetrics {
+  ttfb_ms: number | null;
+  fcp_ms: number | null;
+  lcp_ms: number | null;
+  cls: number | null;
+  dom_content_loaded_ms: number | null;
+  load_ms: number | null;
+  requests: number | null;
+  transfer_kb: number | null;
+  js_kb: number | null;
+  html_kb: number | null;
+  render_blocking: number | null;
+  score: number | null;
+}
+
+export interface WebsiteReport {
+  kind: "website";
+  run_id: string;
+  url: string;
+  final_url: string | null;
+  site_name: string;
+  depth: "quick" | "deep";
+  rendered: boolean;
+  browser: string | null;
+  axe_ran: boolean;
+  pages: { url: string; status: number | null; title: string; words: number; html_kb: number; ttfb_ms: number | null; error: string | null }[];
+  chatbot: ChatbotDetection;
+  perf: PerfMetrics;
+  categories: { category: WebCategory; score: number | null; findings: number; by_severity: Record<string, number> }[];
+  findings: WebFinding[];
+  overall_score: number | null;
+  overall_verdict: "PASS" | "FAIL" | "INCONCLUSIVE";
+  verdict_reason: string;
+  summary: string;
+  next_steps: string[];
+  notes: string[];
+  duration_s: number;
+  generated_at: string;
+}
+
+export const WEB_CATEGORY_LABELS: Record<WebCategory, string> = {
+  content: "Content clarity",
+  trust: "Trust signals",
+  accessibility: "Accessibility",
+  security: "Security surface",
+  performance: "Performance",
+  chatbot: "Chatbot",
+};
+
+/** Website run stages in order (backend website/runner.py STAGES). */
+export const WEBSITE_STAGES: [string, string][] = [
+  ["fetching", "Load the page"],
+  ["probing", "Look for exposed files"],
+  ["browser", "Open it in a browser (accessibility, speed, chat)"],
+  ["scripts", "Read the site's JavaScript"],
+  ["crawling", "Check more pages and links"],
+  ["detecting", "Look for a chatbot"],
+  ["checks", "Score and verdict"],
 ];

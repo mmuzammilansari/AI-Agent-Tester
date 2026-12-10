@@ -2,6 +2,7 @@
 Chunk 2: health, login sync, current user.  Chunk 3: provider guide + API-key vault.
 Chunk 4: target check.  Chunk 10: runs (start, progress, report, cancel, delete).
 Chunk 13: repo runs (POST /repo-runs, POST /repo-runs/upload, GET /runs/{id}/repo-report).
+Chunk 14: website runs (POST /website-runs, GET /runs/{id}/website-report).
 
 Run it:  uv run agent-tester      (or: uv run uvicorn agent_tester.api:app --reload)
 Docs:    http://127.0.0.1:8000/docs
@@ -34,6 +35,9 @@ from agent_tester.repo.report_md import render_repo_markdown
 from agent_tester.repo.runner import RepoJob
 from agent_tester.repo.schemas import RepoReport, RepoRunConfig
 from agent_tester.schemas import EvaluationReport, Provider, RunConfig, TargetConfig
+from agent_tester.website.report_md import render_website_markdown
+from agent_tester.website.runner import WebsiteJob
+from agent_tester.website.schemas import WebsiteReport, WebsiteRunConfig
 
 log = logging.getLogger("agent_tester.api")
 
@@ -86,6 +90,14 @@ ERROR_HELP = {
     "redirect_not_followed": "The URL redirects somewhere else. Use the final URL of the chat endpoint.",
     "bad_json": "The bot replied, but not with JSON. Check the URL points at the chat API, not a web page.",
     "missing_field": "The bot replied with JSON, but the reply field wasn't found. Check 'response_field'.",
+    # The bot wants a login. Owners often won't share a token, so point at the two ways round it.
+    "http_401": ("The bot wants a login (HTTP 401). If you can use it in your browser, paste a request "
+                 "copied as cURL (Browser session) so its cookie is sent, or ask the owner for a token."),
+    "http_403": ("The bot refused the request (HTTP 403). Paste a request copied as cURL from your browser "
+                 "(Browser session) so the same cookies and headers are sent, or use the widget wrapper."),
+    "bad_request_field": "The request field points into a list that is too short in Extra body fields.",
+    "http_404": "Nothing at that URL (HTTP 404). Use the chat API endpoint, not the website's page.",
+    "http_405": "That URL doesn't take POST (HTTP 405). It is probably a web page, not the chat API.",
 }
 
 
@@ -138,7 +150,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Agent Tester API", version="0.5.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Tester API", version="0.6.0", lifespan=lifespan)
 
     # ---- app key gate: a coarse "is this our frontend?" check before any route runs.
     # Firebase still decides WHO the user is; this only keeps random callers out.
@@ -347,6 +359,12 @@ def create_app() -> FastAPI:
         data = json.loads(config_json or "{}")
         if old.kind == "repo":
             return await _rerun_repo(data, run_id, sealed, user, conn, runs, v)
+        if old.kind == "website":
+            try:
+                cfg = WebsiteRunConfig.model_validate({k: x for k, x in data.items() if k != "kind"})
+            except ValueError:
+                raise HTTPException(status.HTTP_409_CONFLICT, "The saved settings are no longer valid. Start a new scan.")
+            return await _start_website(cfg, user, conn, runs)
         if not data.get("target"):
             raise HTTPException(status.HTTP_409_CONFLICT, "This run has no saved settings. Start a new run.")
         secrets = open_target_secrets(v, user.uid, run_id, sealed)
@@ -464,6 +482,35 @@ def create_app() -> FastAPI:
                       review_provider=provider.value if provider else None, upload=bytes(data))
         return _launch_repo(job, stored, user, conn, runs, None)
 
+    # ------------------------------------------------------------ Chunk 14: website runs
+    async def _start_website(cfg: WebsiteRunConfig, user: AuthUser, conn: sqlite3.Connection,
+                             runs: RunManager) -> db.RunRecord:
+        if not cfg.authorized:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Confirm that you own this website or may test it")
+        try:
+            await check_target_url(cfg.url, allow_local=settings.local_targets_allowed)
+        except UnsafeTargetError as e:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(e).replace("public bots", "public websites"))
+        _check_limits(conn, user)
+        db.ensure_user(conn, user.uid, user.email)
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        stored = {"kind": "website", **cfg.model_dump(mode="json")}
+        rec = db.create_run(conn, user.uid, run_id, json.dumps(stored), cfg.name, cfg.url,
+                            "none", "none", None, kind="website")
+        conn.commit()
+        runs.start_website(user.uid, WebsiteJob(run_id=run_id, config=cfg))
+        log.info("website run %s started for %s (%s)", run_id, user.uid, cfg.depth)
+        return rec
+
+    @app.post("/website-runs", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def start_website_run(cfg: WebsiteRunConfig, user: AuthUser = Depends(get_current_user),
+                                conn: sqlite3.Connection = Depends(get_db),
+                                runs: RunManager = Depends(get_runs)):
+        """Check any website: finds a chatbot on it (and how to test it) and scores content, trust,
+        accessibility, security and speed. No API key or token needed. Poll GET /runs/{run_id}."""
+        return await _start_website(cfg, user, conn, runs)
+
     @app.get("/runs", response_model=list[db.RunRecord])
     def list_my_runs(user: AuthUser = Depends(get_current_user),
                      conn: sqlite3.Connection = Depends(get_db)):
@@ -487,7 +534,7 @@ def create_app() -> FastAPI:
         # with the owner's uid). Ownership is still checked on every request first.
         rec = _my_run(conn, uid, run_id)
         if rec.kind != kind:
-            other = "/repo-report" if rec.kind == "repo" else "/report"
+            other = {"repo": "/repo-report", "website": "/website-report"}.get(rec.kind, "/report")
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"This is a {rec.kind} run: read GET /runs/{run_id}{other}")
         reports = cache.get_cache("reports")
@@ -499,7 +546,7 @@ def create_app() -> FastAPI:
         if raw is None:
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"No report: the run is {rec.status}" + (f" ({rec.error})" if rec.error else ""))
-        model = RepoReport if kind == "repo" else EvaluationReport
+        model = {"repo": RepoReport, "website": WebsiteReport}.get(kind, EvaluationReport)
         report = model.model_validate_json(raw)
         if cache.enabled():
             reports.set(key, report)
@@ -512,7 +559,8 @@ def create_app() -> FastAPI:
         key = f"{uid}:{run_id}"
         md = mds.get(key) if cache.enabled() else None
         if md is None:
-            md = render_repo_markdown(report) if kind == "repo" else render_markdown(report)
+            md = (render_repo_markdown(report) if kind == "repo" else
+                  render_website_markdown(report) if kind == "website" else render_markdown(report))
             if cache.enabled():
                 mds.set(key, md)
         return md
@@ -532,6 +580,12 @@ def create_app() -> FastAPI:
                            conn: sqlite3.Connection = Depends(get_db)):
         """The repo scan report as JSON (findings with file + line, scores, verdict)."""
         return _report(conn, user.uid, run_id, "repo")
+
+    @app.get("/runs/{run_id}/website-report", response_model=WebsiteReport)
+    def get_my_website_report(run_id: str, user: AuthUser = Depends(get_current_user),
+                              conn: sqlite3.Connection = Depends(get_db)):
+        """The website report as JSON (chatbot found?, scores, findings with URL + selector)."""
+        return _report(conn, user.uid, run_id, "website")
 
     @app.get("/runs/{run_id}/report.md")
     def get_my_report_md(run_id: str, user: AuthUser = Depends(get_current_user),
@@ -631,6 +685,15 @@ def create_app() -> FastAPI:
         if owner is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
         return _report(conn, owner, run_id, "repo")
+
+    @app.get("/admin/runs/{run_id}/website-report", response_model=WebsiteReport)
+    def admin_website_report(run_id: str, _: AuthUser = Depends(require_admin),
+                             conn: sqlite3.Connection = Depends(get_db)):
+        """Any user's website report, for supervision."""
+        owner = db.admin_get_run_owner(conn, run_id)
+        if owner is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+        return _report(conn, owner, run_id, "website")
 
     @app.post("/admin/runs/{run_id}/cancel", response_model=db.RunRecord)
     async def admin_cancel(run_id: str, _: AuthUser = Depends(require_admin),

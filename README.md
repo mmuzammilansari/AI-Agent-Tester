@@ -13,6 +13,17 @@ get a PASS/FAIL report on security, code quality, dependencies and project setup
 line for every finding. No LLM key, no bot URL and no bot token are needed; an AI code review is
 optional. See [docs/chunk-13-repo-evaluation.md](docs/chunk-13-repo-evaluation.md).
 
+And it can **evaluate any website** (Chunk 14): paste a URL. If the site has a chatbot (Intercom,
+Drift, Tidio, Botpress, Dialogflow… or a home-made one), the tester finds it and fills in the bot
+test for you. With or without a bot, the site gets a PASS/FAIL report on content clarity, trust
+signals, accessibility (axe-core), security surface and speed. No key needed.
+See [docs/chunk-14-website-evaluation.md](docs/chunk-14-website-evaluation.md).
+
+All three modes are also an **MCP server** (Chunk 15, built with FastMCP): `uv run probelab-mcp`
+gives Claude Desktop, Claude Code, Cursor or VS Code the tools `evaluate_bot`, `evaluate_website`
+and `evaluate_repo` (plus `check_bot`, `probelab_info`, `get_report`, `list_reports`).
+See [MCP server](#mcp-server) below and [docs/chunk-15-mcp-server.md](docs/chunk-15-mcp-server.md).
+
 ![Report](docs/screenshots/10-report.png)
 
 ## What it tests
@@ -45,6 +56,57 @@ reply word for word.
 
 Public repos need nothing. Private repos: a read-only token, or upload a ZIP (no token at all).
 The code is deleted right after the scan.
+
+## Website evaluation
+
+| Area | Checks |
+|---|---|
+| Chatbot | Known widgets (Intercom, Drift, Tidio, Crisp, HubSpot, Zendesk, LiveChat, Botpress, Dialogflow Messenger, tawk.to, Chatbase, Voiceflow…) or a home-made chat; its API endpoint and fields, ready for "Evaluate bot" |
+| Content clarity | Title, meta description, one clear H1, call to action, reading level (Flesch), mobile viewport |
+| Trust signals | HTTPS + redirect, contact details, privacy policy, terms, About page, broken links |
+| Accessibility | axe-core on the rendered page (alt text, labels, names, colour contrast…) + a keyboard Tab test |
+| Security surface | Public `.env` / `.git` / backups, directory listings, security headers, cookie flags, mixed content, keys in the site's JavaScript |
+| Performance | TTFB, FCP, LCP, CLS, page weight, requests, render-blocking files (Lighthouse-style score) |
+
+## MCP server
+
+Use Probelab from an AI assistant instead of the website. The tools call the same runners as the
+website's job queue, so the verdicts and scores are the same; no sign-in or database is needed.
+
+| Tool | Does |
+|---|---|
+| `evaluate_bot` | Full multi-agent bot test (needs 1-2 LLM keys, or `use_mock_agents=true` for the demo bot) |
+| `evaluate_website` | Any URL: chatbot detection + security, accessibility, trust, content, speed |
+| `evaluate_repo` | GitHub link, local folder or `.zip`: security, quality, dependencies, setup |
+| `check_bot` | One hello to a chat API to check the URL and fields |
+| `probelab_info`, `get_report`, `list_reports` | Setup/limits and saved reports (`probelab://reports/{run_id}`) |
+
+```powershell
+cd backend
+uv sync
+uv run probelab-mcp                                  # stdio
+uv run probelab-mcp --transport http --port 8765     # http://127.0.0.1:8765/mcp
+```
+
+Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "probelab": {
+      "command": "uv",
+      "args": ["run", "--directory", "D:\\agent-tester-app\\backend", "probelab-mcp"],
+      "env": { "GROQ_API_KEY": "gsk_...", "GEMINI_API_KEY": "AIza..." }
+    }
+  }
+}
+```
+
+Claude Code: `claude mcp add probelab -- uv run --directory D:\agent-tester-app\backend probelab-mcp`.
+LLM keys come from the `env` block or `backend/.env` (`GROQ_API_KEY`, `GEMINI_API_KEY`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`; a `PROBELAB_` prefix wins). Website and
+repo scans need no key. Details, every tool argument and safety notes:
+[docs/chunk-15-mcp-server.md](docs/chunk-15-mcp-server.md).
 
 ## How it works
 
@@ -116,7 +178,7 @@ Add your email to `ADMIN_EMAILS` in `backend/.env` to open the admin panel.
 
 ```powershell
 cd backend
-uv run pytest -q                    # all 232 tests, about 35 s, no network, no keys
+uv run pytest -q                    # all 291 tests, about 50 s, no network, no keys
 uv run pytest tests/golden -v       # the golden set only (5 s)
 uv run python scripts/check_backend.py --mock   # 38 checks with your real .env and Firebase
 ```
@@ -145,7 +207,9 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
 | `backend/src/agent_tester/` | API (`api.py`), auth, vault, LLM factory, connector + SSRF guard, graph, agents, scoring, report |
 | `backend/src/agent_tester/dummy_bot.py` | MAJU Helper, the demo bot with 8 planted weaknesses |
 | `backend/src/agent_tester/repo/` | Repo evaluation: ingest, profiler, security, quality, deps, AI review, scoring |
-| `backend/tests/` | 232 tests, including `golden/` and `test_repo_eval.py` |
+| `backend/src/agent_tester/website/` | Website evaluation: safe fetch, browser + axe-core, chatbot detection, checks, scoring |
+| `backend/src/agent_tester/mcp_server.py` | MCP server (FastMCP): all three modes as tools, `uv run probelab-mcp` |
+| `backend/tests/` | 291 tests, including `golden/`, `test_repo_eval.py`, `test_website_eval.py` and `test_mcp_server.py` |
 | `backend/scripts/` | Demo script for each chunk and `check_backend.py` |
 | `frontend/src/` | Next.js pages, the API proxy, 3D lab components |
 | `wrapper/` | Optional `POST /chat` wrapper in front of an LLM provider or a public chat widget ([README](wrapper/README.md)) |

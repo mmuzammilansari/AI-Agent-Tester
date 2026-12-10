@@ -19,6 +19,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home app
 COPY --from=build /app/.venv /app/.venv
+# Headless Chromium for website evaluation (Chunk 14): rendering, axe-core, speed numbers and
+# the chat probe. About 400 MB. Build with --build-arg WEBSITE_BROWSER=0 to leave it out; the
+# website checks then read the HTML only (still works, fewer checks).
+ARG WEBSITE_BROWSER=1
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN if [ "$WEBSITE_BROWSER" = "1" ]; then \
+      /app/.venv/bin/playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/bin/docker-entrypoint.sh && mkdir -p /data && chown app:app /data
 

@@ -5,7 +5,7 @@ function that reads or writes it takes `uid` as a required argument and puts it
 in the WHERE clause. That is "uid scoping": one user can never see another
 user's rows, because no query exists that would return them.
 
-Tables: users (Chunk 2), api_keys (Chunk 3), runs (Chunk 10; Chunk 13 adds kind = bot | repo).
+Tables: users (Chunk 2), api_keys (Chunk 3), runs (Chunk 10; Chunk 13 adds kind = bot | repo; Chunk 14 adds website).
 """
 import json
 import sqlite3
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id             TEXT PRIMARY KEY,
-    kind               TEXT NOT NULL DEFAULT 'bot',  -- bot (chatbot test) | repo (code scan, Chunk 13)
+    kind               TEXT NOT NULL DEFAULT 'bot',  -- bot (chatbot test) | repo (code scan, Chunk 13) | website (Chunk 14)
     uid                TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
     target_name        TEXT NOT NULL,        -- bot name, or owner/repo
     target_url         TEXT NOT NULL,        -- bot URL, or repo link / upload://name.zip
@@ -173,7 +173,7 @@ def get_user(conn: sqlite3.Connection, uid: str) -> UserRecord | None:
 class RunRecord(BaseModel):
     """What GET /runs and GET /runs/{id} return. The report itself is a separate call."""
     run_id: str
-    kind: str = "bot"                       # bot | repo
+    kind: str = "bot"                       # bot | repo | website
     target_name: str
     target_url: str
     generator_provider: str

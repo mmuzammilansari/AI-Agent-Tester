@@ -99,6 +99,20 @@ class Settings(BaseSettings):
     repo_osv_url: str = "https://api.osv.dev"
     repo_work_dir: str = ""                                   # empty = <DATA_DIR>/repos
 
+    # ---- website evaluation (Chunk 14) ----
+    # "auto" = open the page in a headless browser (Playwright) when one is installed, else the
+    # static checks only. "off" = never start a browser. The browser is found in this order:
+    # WEBSITE_BROWSER_CHANNEL, Playwright's own Chromium, then the installed Chrome / Edge.
+    website_render: Literal["auto", "off"] = "auto"
+    website_browser_channel: str = ""                         # "chrome" / "msedge" / "" (auto)
+    website_max_pages: int = Field(default=8, ge=1, le=30)    # deep scan; quick = the start page
+    website_max_page_kb: int = Field(default=3072, ge=64)     # HTML read per page
+    website_timeout_s: float = Field(default=20, ge=3, le=120)
+    website_deadline_s: int = Field(default=240, ge=30)
+    # Send one short "Hello" to a chat box found on the page, to learn its API (deep scan only,
+    # the user can turn it off per run).
+    website_chat_probe: bool = True
+
     @field_validator("repo_allowed_hosts", mode="before")
     @classmethod
     def _split_hosts(cls, v):
