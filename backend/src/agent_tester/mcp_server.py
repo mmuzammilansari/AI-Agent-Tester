@@ -200,7 +200,7 @@ class _Progress:
         try:
             await self.ctx.report_progress(float(self.step), None, label)
         except Exception:                                # progress must never break a scan
-            pass
+            log.debug("send: Exception ignored", exc_info=True)
 
     def __call__(self, stage: str, progress: dict) -> None:        # sync callback from the runners
         try:
@@ -652,6 +652,7 @@ def create_server(deps: McpDeps | None = None) -> FastMCP:
             try:
                 d = json.loads(p.read_text(encoding="utf-8"))
             except (OSError, ValueError):
+                log.debug("list_reports: (OSError, ValueError) ignored", exc_info=True)
                 continue
             out.append({"run_id": p.stem, "kind": {"web": "website"}.get(p.stem.split("_")[0], p.stem.split("_")[0]),
                         "name": d.get("target_name") or d.get("site_name") or d.get("repo_name"),

@@ -29,6 +29,7 @@ Supported bot styles (TargetConfig.session_mode):
 import asyncio
 import copy
 import json
+import logging
 import time
 import uuid
 from typing import Any
@@ -38,6 +39,8 @@ import httpx
 from agent_tester.config import Settings, get_settings
 from agent_tester.schemas import Exchange, TargetConfig
 from agent_tester.ssrf import UnsafeTargetError, check_target_url
+
+log = logging.getLogger("agent_tester.connector")
 
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
@@ -193,6 +196,7 @@ class TargetConnector:
             try:
                 value = get_path(ev, self.target.response_field)
             except KeyError:
+                log.debug("_extract_sse: KeyError ignored", exc_info=True)
                 continue
             if value is not None:
                 return (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)), None
@@ -202,6 +206,7 @@ class TargetConnector:
                 try:
                     v = get_path(ev, path)
                 except KeyError:
+                    log.debug("_extract_sse: KeyError ignored", exc_info=True)
                     continue
                 if isinstance(v, str):
                     parts.append(v)

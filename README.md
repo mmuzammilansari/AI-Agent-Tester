@@ -178,7 +178,7 @@ Add your email to `ADMIN_EMAILS` in `backend/.env` to open the admin panel.
 
 ```powershell
 cd backend
-uv run pytest -q                    # all 291 tests, about 50 s, no network, no keys
+uv run pytest -q                    # all 294 tests, about 50 s, no network, no keys
 uv run pytest tests/golden -v       # the golden set only (5 s)
 uv run python scripts/check_backend.py --mock   # 38 checks with your real .env and Firebase
 ```
@@ -209,7 +209,7 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
 | `backend/src/agent_tester/repo/` | Repo evaluation: ingest, profiler, security, quality, deps, AI review, scoring |
 | `backend/src/agent_tester/website/` | Website evaluation: safe fetch, browser + axe-core, chatbot detection, checks, scoring |
 | `backend/src/agent_tester/mcp_server.py` | MCP server (FastMCP): all three modes as tools, `uv run probelab-mcp` |
-| `backend/tests/` | 291 tests, including `golden/`, `test_repo_eval.py`, `test_website_eval.py` and `test_mcp_server.py` |
+| `backend/tests/` | 294 tests, including `golden/`, `test_repo_eval.py`, `test_website_eval.py` and `test_mcp_server.py` |
 | `backend/scripts/` | Demo script for each chunk and `check_backend.py` |
 | `frontend/src/` | Next.js pages, the API proxy, 3D lab components |
 | `wrapper/` | Optional `POST /chat` wrapper in front of an LLM provider or a public chat widget ([README](wrapper/README.md)) |

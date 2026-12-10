@@ -217,23 +217,19 @@ def create_run(conn: sqlite3.Connection, uid: str, run_id: str, config_json: str
 def update_run(conn: sqlite3.Connection, run_id: str, *, status: str | None = None,
                stage: str | None = None, progress: dict | None = None, error: str | None = None,
                started: bool = False, finished: bool = False) -> None:
-    """Used only by the job runner, which already owns this run_id."""
-    sets, args = [], []
-    for col, val in (("status", status), ("stage", stage), ("error", error)):
-        if val is not None:
-            sets.append(f"{col} = ?")
-            args.append(val)
-    if progress is not None:
-        sets.append("progress = ?")
-        args.append(json.dumps(progress))
-    if started:
-        sets.append("started_at = ?")
-        args.append(_now())
-    if finished:
-        sets.append("finished_at = ?")
-        args.append(_now())
-    if sets:
-        conn.execute(f"UPDATE runs SET {', '.join(sets)} WHERE run_id = ?", (*args, run_id))
+    """Used only by the job runner, which already owns this run_id.
+
+    One fixed, fully parameterized statement: a value left as None keeps the column as it is
+    (COALESCE), so no SQL text is ever built from variables."""
+    if not any((status is not None, stage is not None, error is not None, progress is not None, started, finished)):
+        return
+    now = _now()
+    conn.execute(
+        "UPDATE runs SET status = COALESCE(?, status), stage = COALESCE(?, stage), error = COALESCE(?, error), "
+        "progress = COALESCE(?, progress), started_at = COALESCE(?, started_at), "
+        "finished_at = COALESCE(?, finished_at) WHERE run_id = ?",
+        (status, stage, error, json.dumps(progress) if progress is not None else None,
+         now if started else None, now if finished else None, run_id))
 
 
 def save_run_result(conn: sqlite3.Connection, run_id: str, status: str, report_json: str,

@@ -47,6 +47,14 @@ def mask(secret: str) -> str:
     return f"{secret[:keep]}…[{len(secret)} chars hidden]"
 
 
+TEST_CODE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.\w+$|\.(test|spec)\.\w+$", re.I)
+
+
+def is_test_code(path: str) -> bool:
+    """Test code only (not docs/examples): made-up passwords and tokens are normal there."""
+    return bool(TEST_CODE.search(path))
+
+
 def is_test_path(path: str) -> bool:
     p = path.lower()
     return bool(re.search(r"(^|/)(tests?|__tests__|spec|fixtures?|examples?|docs?)/|test_|_test\.|\.test\.|\.spec\.", p))
@@ -121,8 +129,10 @@ def scan_secrets(f: RepoFile) -> list[Finding]:
         m = GENERIC_SECRET.search(line)
         if m:
             val, name = m.group("val"), m.group(1)
+            # Guesses by variable name ("token = '...'") are skipped in test code, where fake
+            # credentials are the norm. Real key formats above are still reported there.
             if (not is_placeholder(val) and entropy(val) >= 3.2 and not val.startswith(("http", "/", "."))
-                    and not re.fullmatch(r"[A-Z_]+", val) and "(" not in val):
+                    and not re.fullmatch(r"[A-Z_]+", val) and "(" not in val and not is_test_code(f.path)):
                 sev = S.MEDIUM if is_test_path(f.path) or example else S.HIGH
                 out.append(_f("secret.generic", sev, f"Possible hardcoded secret in '{name[:40]}'", f, no,
                               line.replace(val, mask(val)), "Looks like a real password/key written in the code.",
@@ -164,6 +174,43 @@ def _dynamic_str(node) -> bool:
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
         return True
     return False
+
+
+CONSTANT_NAME = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
+# Instance attributes that hold the developer's own prompt text, not user input.
+PROMPT_ATTR = re.compile(r"(system|prompt|rule|instruction|persona|policy)", re.I)
+
+
+def _dynamic_parts(node) -> list:
+    """The non-constant pieces of an f-string / + / % expression."""
+    if isinstance(node, ast.JoinedStr):
+        return [v.value for v in node.values if isinstance(v, ast.FormattedValue)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        return _dynamic_parts(node.left) + _dynamic_parts(node.right)
+    if isinstance(node, ast.Constant):
+        return []
+    return [node]
+
+
+def _is_constant_ref(node, prompt_attrs: bool = False) -> bool:
+    """MODULE_CONSTANT, or (for prompts) self.system_prompt-style attributes."""
+    if isinstance(node, ast.Name):
+        return bool(CONSTANT_NAME.match(node.id))
+    if isinstance(node, ast.Attribute):
+        if CONSTANT_NAME.match(node.attr):
+            return True
+        return prompt_attrs and isinstance(node.value, ast.Name) and node.value.id in ("self", "cls") \
+            and bool(PROMPT_ATTR.search(node.attr))
+    return False
+
+
+def _built_from_constants(node, prompt_attrs: bool = False) -> bool:
+    """True when every variable piece is a constant written by the developer, so no user text
+    can get in (e.g. f"SELECT {RUN_COLUMNS} FROM runs WHERE id = ?")."""
+    if isinstance(node, ast.Call):            # "...".format(...) is judged by its arguments
+        return False
+    parts = _dynamic_parts(node)
+    return bool(parts) and all(_is_constant_ref(p, prompt_attrs) for p in parts)
 
 
 SQL_WORDS = re.compile(r"\b(select|insert|update|delete|drop|create|alter|where|from)\b", re.I)
@@ -214,7 +261,8 @@ def scan_python(f: RepoFile) -> list[Finding]:
                     add("py.yaml_load", S.MEDIUM, "yaml.load without SafeLoader", node,
                         "yaml.load can build arbitrary Python objects from the file.", "Use yaml.safe_load().")
             elif short in ("execute", "executemany", "executescript", "raw", "text", "read_sql", "read_sql_query") \
-                    and arg0 is not None and _dynamic_str(arg0) and SQL_WORDS.search(_str_parts(arg0)):
+                    and arg0 is not None and _dynamic_str(arg0) and not _built_from_constants(arg0) \
+                    and SQL_WORDS.search(_str_parts(arg0)):
                 add("py.sql_injection", S.HIGH, "SQL built from variables (SQL injection)", node,
                     "The query text is glued together from variables; a user can change what the query does.",
                     "Use placeholders: cursor.execute('SELECT ... WHERE id = ?', (user_id,)).")
@@ -246,7 +294,8 @@ def scan_python(f: RepoFile) -> list[Finding]:
                     add("py.cors_any", S.MEDIUM if creds else S.LOW, "CORS allows every website (*)", node,
                         "Any website can call this API from a visitor's browser.",
                         "List the real frontend origin(s) instead of '*'.")
-            elif short in ("SystemMessage", "SystemMessagePromptTemplate") and node.args and _dynamic_str(node.args[0]):
+            elif short in ("SystemMessage", "SystemMessagePromptTemplate") and node.args and _dynamic_str(node.args[0]) \
+                    and not _built_from_constants(node.args[0], prompt_attrs=True):
                 add("ai.system_prompt_injection", S.MEDIUM, "Variable text inside the system prompt", node,
                     "If that text comes from the user, they can rewrite the bot's rules (prompt injection).",
                     "Keep the system prompt fixed; send user text only in a user message, quoted.")
@@ -255,7 +304,8 @@ def scan_python(f: RepoFile) -> list[Finding]:
             if "role" in keys and "content" in keys:
                 role = node.values[keys.index("role")]
                 content = node.values[keys.index("content")]
-                if isinstance(role, ast.Constant) and role.value in ("system", "developer") and _dynamic_str(content):
+                if isinstance(role, ast.Constant) and role.value in ("system", "developer") and _dynamic_str(content) \
+                        and not _built_from_constants(content, prompt_attrs=True):
                     add("ai.system_prompt_injection", S.MEDIUM, "Variable text inside the system prompt", node,
                         "If that text comes from the user, they can rewrite the bot's rules (prompt injection).",
                         "Keep the system prompt fixed; send user text only in a user message, quoted.")
@@ -281,7 +331,10 @@ JS_RULES: list[tuple[str, S, str, re.Pattern, str, str]] = [
      re.compile(r"\b(exec|execSync|spawn)\s*\(\s*(`[^`]*\$\{|['\"][^'\"]*['\"]\s*\+)"),
      "Variable text inside a shell command can inject extra commands.", "Use execFile/spawn with an argument array."),
     ("js.sql_injection", S.HIGH, "SQL built from variables (SQL injection)",
-     re.compile(r"(?i)(`[^`]*\b(select|insert|update|delete)\b[^`]*\$\{|['\"]\s*(select|insert|update|delete)\b[^'\"]*['\"]\s*\+\s*\w)"),
+     # Real statement shapes only ("SELECT .. FROM", "INSERT INTO", "UPDATE x SET", "DELETE FROM"),
+     # so UI text such as `Delete your ${name} key?` is not taken for SQL.
+     re.compile(r"(?i)(`[^`]*\b(select\b[^`]*\bfrom|insert\s+into|update\s+\w+\s+set|delete\s+from)\b[^`]*\$\{|"
+                r"['\"]\s*(select\b[^'\"]*\bfrom|insert\s+into|update\s+\w+\s+set|delete\s+from)\b[^'\"]*['\"]\s*\+\s*\w)"),
      "The query is glued together from variables; a user can change what it does.",
      "Use parameterized queries ($1 / ? placeholders) or the ORM's query builder."),
     ("js.inner_html", S.MEDIUM, "innerHTML set from code (XSS risk)", re.compile(r"\.(innerHTML|outerHTML)\s*[+]?=\s*(?!['\"`]\s*['\"`]?;?\s*$)"),
@@ -325,7 +378,13 @@ def scan_js(f: RepoFile) -> list[Finding]:
 
 
 # ---------------------------------------------------------------- config files
-def scan_config(f: RepoFile) -> list[Finding]:
+# Front-end build variables that are public by design (shipped to every browser anyway).
+PUBLIC_BUILD_VAR = re.compile(r"^(NEXT_PUBLIC|VITE|REACT_APP|EXPO_PUBLIC|PUBLIC|NUXT_PUBLIC|GATSBY)_", re.I)
+# An entrypoint that starts as root only to fix volume permissions, then drops to a normal user.
+PRIV_DROP = re.compile(r"\b(setpriv\s+--reuid|gosu|su-exec|runuser\s+-u|chroot\s+--userspec)\b")
+
+
+def scan_config(f: RepoFile, drops_privileges: bool = False) -> list[Finding]:
     out: list[Finding] = []
     name = f.name
     if ENV_FILE.match(name):
@@ -336,13 +395,15 @@ def scan_config(f: RepoFile) -> list[Finding]:
                           "Delete it from git (git rm --cached), add .env to .gitignore, rotate the keys, commit a .env.example instead."))
     if name.lower().startswith("dockerfile"):
         lines = f.lines
-        if not any(re.match(r"\s*USER\s+(?!root\b)\S", l, re.I) for l in lines):
+        has_user = any(re.match(r"\s*USER\s+(?!root\b)\S", l, re.I) for l in lines)
+        makes_user = any(re.search(r"\b(useradd|adduser)\b", l) for l in lines)
+        if not has_user and not (makes_user and drops_privileges):
             out.append(_f("docker.root_user", S.LOW, "Container runs as root", f, None, None,
                           "If the app is hacked, the attacker is root inside the container.",
                           "Add a non-root user: RUN useradd -m app && USER app"))
         for no, l in enumerate(lines, 1):
             m = re.match(r"\s*(ENV|ARG)\s+(\w*(SECRET|PASSWORD|TOKEN|API_KEY|PRIVATE)\w*)[ =]\s*(\S+)", l, re.I)
-            if m and not is_placeholder(m.group(4)) and len(m.group(4)) >= 6:
+            if m and not is_placeholder(m.group(4)) and len(m.group(4)) >= 6 and not PUBLIC_BUILD_VAR.match(m.group(2)):
                 out.append(_f("docker.secret_in_image", S.HIGH, f"Secret baked into the image ({m.group(2)})", f, no,
                               l.replace(m.group(4), mask(m.group(4))),
                               "Anyone who pulls the image can read it with docker history.",
@@ -367,12 +428,19 @@ def _dedupe(findings: Iterable[Finding]) -> list[Finding]:
     return out
 
 
+def _dirs_dropping_privileges(tree: RepoTree) -> set[str]:
+    """Folders with an entrypoint script that switches to a non-root user (setpriv, gosu ...)."""
+    return {str(PurePosixPath(f.path).parent) for f in tree.files
+            if f.text and f.language in ("Shell", None) and PRIV_DROP.search(f.text)}
+
+
 def scan_security(tree: RepoTree) -> list[Finding]:
     out: list[Finding] = []
+    drop_dirs = _dirs_dropping_privileges(tree)
     for f in tree.files:
         if f.text is None:
             continue
-        out += scan_config(f)
+        out += scan_config(f, drops_privileges=str(PurePosixPath(f.path).parent) in drop_dirs)
         if PurePosixPath(f.path).name.lower() in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock"):
             continue
         out += scan_secrets(f)

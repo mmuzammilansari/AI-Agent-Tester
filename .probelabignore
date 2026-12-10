@@ -1,0 +1,6 @@
+# Paths Probelab's repo scan leaves out (gitignore syntax). The report lists them in its notes.
+#
+# A deliberately insecure sample project: the repo-evaluation tests copy it and check that the
+# scanner finds every planted problem (eval, shell=True, SQL injection, old requests/lodash ...).
+# It is never run or deployed.
+backend/tests/fixtures/

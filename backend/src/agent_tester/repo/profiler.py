@@ -5,6 +5,7 @@ useful for this app, HTTP routes that look like a chat endpoint (so the user can
 running bot afterwards). Also adds "setup" findings: no README, no tests, no CI...
 """
 import json
+import logging
 import re
 import tomllib
 from collections import defaultdict
@@ -12,6 +13,8 @@ from pathlib import PurePosixPath
 
 from agent_tester.repo.ingest import CODE_LANGUAGES, RepoTree
 from agent_tester.repo.schemas import Finding, FindingSeverity, LanguageStat, RepoCategory, RepoProfile
+
+log = logging.getLogger("agent_tester.repo.profiler")
 
 PY_FRAMEWORKS = {
     "fastapi": "FastAPI", "flask": "Flask", "django": "Django", "streamlit": "Streamlit", "gradio": "Gradio",
@@ -54,6 +57,7 @@ def _deps_python(tree: RepoTree) -> set[str]:
             try:
                 data = tomllib.loads(f.text)
             except tomllib.TOMLDecodeError:
+                log.debug("_deps_python: tomllib.TOMLDecodeError ignored", exc_info=True)
                 continue
             reqs = list(data.get("project", {}).get("dependencies", []))
             reqs += list((data.get("tool", {}).get("poetry", {}).get("dependencies") or {}).keys())
@@ -79,6 +83,7 @@ def _deps_js(tree: RepoTree) -> set[str]:
         try:
             data = json.loads(f.text)
         except json.JSONDecodeError:
+            log.debug("_deps_js: json.JSONDecodeError ignored", exc_info=True)
             continue
         for k in ("dependencies", "devDependencies"):
             names.update((data.get(k) or {}).keys())

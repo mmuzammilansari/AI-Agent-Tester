@@ -28,6 +28,26 @@ users won't share those (privacy). A repo scan needs none of them: paste a GitHu
 | Scoring | `scoring.py` | Each area starts at 100: CRITICAL −35, HIGH −15, MEDIUM −6, LOW −2 (repeats of one rule count 1, 1/2, 1/3…). Weights: Security 40, Quality 25, Dependencies 20, Setup 15. FAIL if any critical, Security < 50 or overall < 60; INCONCLUSIVE if no code. AI comments never change the score. |
 | Runner | `runner.py` | Runs it all, CPU work in a thread, deletes the code in `finally`. |
 
+## Leaving paths out: `.probelabignore`
+A repo can list paths the scan should skip in a `.probelabignore` file at its root (gitignore
+syntax), like `.semgrepignore`. This project uses it for `backend/tests/fixtures/`, the
+deliberately insecure sample the scanner's own tests check against. The report's notes always say
+how many files were left out and by which patterns, so nothing is hidden silently.
+
+## Fewer false alarms (Dec 2026, found by scanning this project itself)
+* SQL text built only from MODULE_CONSTANTS (e.g. `f"SELECT {_RUN_COLS} FROM runs WHERE id = ?"`)
+  is not SQL injection. Anything with a normal variable still is.
+* JS/TS SQL needs a real statement shape (`SELECT .. FROM`, `INSERT INTO`, `UPDATE x SET`,
+  `DELETE FROM`), so UI text like `` `Delete your ${name} key?` `` is no longer flagged.
+* `SystemMessage(self.system_prompt + RULE)`: the developer's own prompt attributes and constants
+  are not user input. `f"... {message}"` in a system prompt is still flagged.
+* `NEXT_PUBLIC_*` / `VITE_*` / `REACT_APP_*` build variables are public by design and are not
+  "secrets baked into the image".
+* A Dockerfile that creates a user and whose entrypoint drops to it (`setpriv`, `gosu`,
+  `su-exec`) does not "run as root".
+* In test code, guesses by variable name (a made-up `auth_token` value in a test) are skipped;
+  real key formats (OpenAI, Groq, AWS, private keys ...) are still reported, even in tests.
+
 ## API
 | Method | Path | Notes |
 |---|---|---|

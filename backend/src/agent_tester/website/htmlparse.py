@@ -4,9 +4,12 @@ Enough for the static checks: find elements by tag, read attributes, get visible
 walk up to parents (a <label> around an <input>), and print a short selector for a finding.
 Broken HTML is fine: unclosed tags are closed when a parent closes.
 """
+import logging
 import re
 from collections.abc import Iterator
 from html.parser import HTMLParser
+
+log = logging.getLogger("agent_tester.website.htmlparse")
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param",
         "source", "track", "wbr"}
@@ -129,7 +132,7 @@ def parse_html(html: str) -> Node:
         b.feed(html)
         b.close()
     except Exception:                       # never let a weird page stop the scan
-        pass
+        log.debug("parse_html: Exception ignored", exc_info=True)
     return b.root
 
 

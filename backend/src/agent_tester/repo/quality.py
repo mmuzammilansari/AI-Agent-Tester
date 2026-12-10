@@ -7,12 +7,15 @@
 * Very long files, leftover TODO/FIXME/HACK markers, debug prints, TypeScript `any`.
 """
 import ast
+import logging
 import re
 from collections import Counter
 
 from agent_tester.repo.ingest import RepoFile, RepoTree
 from agent_tester.repo.schemas import Finding, FindingSeverity as S, RepoCategory
 from agent_tester.repo.security import is_test_path
+
+log = logging.getLogger("agent_tester.repo.quality")
 
 Q = RepoCategory.QUALITY
 LONG_FILE = 800
@@ -96,6 +99,7 @@ def _dead_code(tree: RepoTree) -> list[Finding]:
         try:
             mod = ast.parse(f.text or "")
         except (SyntaxError, ValueError):
+            log.debug("_dead_code: (SyntaxError, ValueError) ignored", exc_info=True)
             continue
         for node in mod.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):

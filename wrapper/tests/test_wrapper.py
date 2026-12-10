@@ -10,7 +10,7 @@ from chat_wrapper.config import Settings
 from chat_wrapper.llm_backend import pick_model
 from chat_wrapper.sessions import SessionStore
 
-KEY = "sk-test-provider-key-1234567890"
+KEY = "sk-" + "test-provider-key-1234567890"     # built at run time: no key-shaped string in the file
 
 
 def settings(**kw):

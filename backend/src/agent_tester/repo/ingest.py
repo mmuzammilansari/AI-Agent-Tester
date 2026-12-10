@@ -14,6 +14,7 @@ followed, so a repo can't make us read files outside its own folder.
 import asyncio
 import base64
 import io
+import logging
 import os
 import shutil
 import stat
@@ -25,6 +26,8 @@ import httpx
 
 from agent_tester.config import Settings
 from agent_tester.repo.schemas import RepoRunConfig, ScanStats, parse_repo_url
+
+log = logging.getLogger("agent_tester.repo.ingest")
 
 
 class IngestError(RuntimeError):
@@ -221,7 +224,7 @@ async def clone_repo(cfg: RepoRunConfig, dest: Path, token: str | None, settings
         c, out, _ = await _run_git(["rev-parse", "--abbrev-ref", "HEAD"], dest, env, 15)
         branch = out.strip() if c == 0 else None
     except asyncio.TimeoutError:
-        pass
+        log.debug("clone_repo: asyncio.TimeoutError ignored", exc_info=True)
     remove_tree(dest / ".git")
     size = folder_size(dest)
     if size > settings.repo_max_mb * 1024 * 1024:
@@ -290,7 +293,7 @@ def folder_size(root: Path) -> int:
             try:
                 total += os.lstat(os.path.join(dirpath, f)).st_size
             except OSError:
-                pass
+                log.debug("folder_size: OSError ignored", exc_info=True)
     return total
 
 
@@ -301,20 +304,36 @@ def remove_tree(path: Path) -> None:
             os.chmod(p, stat.S_IWRITE)
             func(p)
         except OSError:
-            pass
+            log.debug("onerror: OSError ignored", exc_info=True)
     if path.exists():
         shutil.rmtree(path, onerror=onerror)
 
 
-def _gitignore(root: Path):
-    f = root / ".gitignore"
+IGNORE_FILE = ".probelabignore"
+
+
+def _ignore_lines(f: Path) -> list[str] | None:
     if not f.is_file() or f.is_symlink():
         return None
+    return f.read_text(encoding="utf-8", errors="replace").splitlines()
+
+
+def _gitignore(root: Path, name: str = ".gitignore"):
+    """A gitignore-style spec from root/<name>, or None (missing file or unreadable pattern)."""
     try:
+        lines = _ignore_lines(root / name)
+        if lines is None:
+            return None
         import pathspec
-        return pathspec.GitIgnoreSpec.from_lines(f.read_text(encoding="utf-8", errors="replace").splitlines())
-    except Exception:
+        return pathspec.GitIgnoreSpec.from_lines(lines)
+    except Exception as e:                    # a broken pattern must not stop the scan
+        log.info("ignoring %s: %s", name, type(e).__name__)
         return None
+
+
+def _probelab_patterns(root: Path) -> list[str]:
+    lines = _ignore_lines(root / IGNORE_FILE) or []
+    return [l.strip() for l in lines if l.strip() and not l.strip().startswith("#")]
 
 
 def _looks_binary(sample: bytes) -> bool:
@@ -332,6 +351,10 @@ def walk_repo(root: Path, settings: Settings, max_files: int | None = None) -> R
     tree = RepoTree(root=root)
     st = tree.stats
     ignore = _gitignore(root)
+    # .probelabignore: the repo owner's own list of paths to leave out, e.g. deliberately
+    # vulnerable test fixtures. Like .semgrepignore; the report says what was left out.
+    own = _gitignore(root, IGNORE_FILE)
+    own_skipped = 0
     max_files = max_files or settings.repo_max_files
     max_file = settings.repo_max_file_kb * 1024
     budget = settings.repo_max_scan_mb * 1024 * 1024
@@ -345,6 +368,9 @@ def walk_repo(root: Path, settings: Settings, max_files: int | None = None) -> R
             if d in VENDOR_DIRS or os.path.islink(full) or (ignore and ignore.match_file(rel_dir + d + "/")):
                 st.skipped_vendor += 1
                 continue
+            if own and own.match_file(rel_dir + d + "/"):
+                own_skipped += sum(len(fs) for _, _, fs in os.walk(full, followlinks=False))
+                continue
             keep.append(d)
         dirnames[:] = keep
         for name in sorted(filenames):
@@ -353,10 +379,14 @@ def walk_repo(root: Path, settings: Settings, max_files: int | None = None) -> R
             try:
                 info = os.lstat(full)
             except OSError:
+                log.debug("walk_repo: OSError ignored", exc_info=True)
                 continue
             if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
                 continue
             if ignore and ignore.match_file(rel):
+                continue
+            if own and own.match_file(rel):
+                own_skipped += 1
                 continue
             st.files_total += 1
             st.size_bytes += info.st_size
@@ -388,6 +418,9 @@ def walk_repo(root: Path, settings: Settings, max_files: int | None = None) -> R
     if capped:
         tree.notes.append(f"Large repo: only the first {len(tree.files)} files (or "
                           f"{settings.repo_max_scan_mb} MB of text) were scanned.")
+    if own_skipped:
+        tree.notes.append(f"{own_skipped} file(s) were left out by the repo's {IGNORE_FILE} "
+                          f"({', '.join(_probelab_patterns(root))[:200]}).")
     if st.skipped_large:
         tree.notes.append(f"{st.skipped_large} file(s) over {settings.repo_max_file_kb} KB were skipped.")
     return tree

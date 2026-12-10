@@ -202,7 +202,7 @@ async def render_page(url: str, settings: Settings, url_check: UrlCheck, *, run_
                     sizes = await req.sizes()
                     info["bytes"] = sizes.get("responseBodySize", 0) + sizes.get("responseHeadersSize", 0)
                 except Exception:
-                    pass
+                    log.debug("on_finished: Exception ignored", exc_info=True)
 
             def on_console(msg):
                 nonlocal consoles
@@ -218,7 +218,7 @@ async def render_page(url: str, settings: Settings, url_check: UrlCheck, *, run_
             try:
                 await page.wait_for_load_state("networkidle", timeout=6000)
             except Exception:
-                pass                                   # chat / analytics keep polling: fine
+                log.debug("render_page: Exception ignored", exc_info=True)  # chat / analytics keep polling: fine
             res.final_url = page.url
             res.metrics = await page.evaluate(METRICS_JS)
             res.html = (await page.content())[: settings.website_max_page_kb * 1024]
@@ -276,7 +276,7 @@ async def _probe(page, settings: Settings) -> tuple[dict[str, Any] | None, str |
                 await page.wait_for_timeout(1500)
                 found = await page.evaluate(FIND_CHAT_JS, words)
             except Exception:
-                pass
+                log.debug("_probe: Exception ignored", exc_info=True)
     if not found:
         return None, "No chat box to type into was found on the page."
 
@@ -337,7 +337,7 @@ async def _probe(page, settings: Settings) -> tuple[dict[str, Any] | None, str |
                 await page.click(btn, timeout=3000)
         await asyncio.wait_for(done.wait(), timeout=min(70, settings.website_timeout_s * 3))
     except Exception:
-        pass
+        log.debug("_probe: Exception ignored", exc_info=True)
     if "request" not in captured:
         return None, "A chat box was found, but sending a message did not call any API we could see."
     return captured, None

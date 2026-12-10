@@ -196,4 +196,4 @@ async def _close_page(page) -> None:
     try:
         await page.context.close()
     except Exception:
-        pass
+        log.debug("_close_page: Exception ignored", exc_info=True)

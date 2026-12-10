@@ -5,6 +5,7 @@ import asyncio
 import re
 
 import httpx
+import pytest
 from pydantic import SecretStr
 
 from agent_tester.agents import JudgeItem
@@ -326,11 +327,8 @@ def test_tool_call_rejected_falls_back_to_plain_json():
 
 def test_non_format_errors_are_not_retried():
     llm = ToolFailLLM(ProviderError(401, "Invalid API Key"), "{}")
-    try:
+    with pytest.raises(ProviderError):
         asyncio.run(LLMReporter(llm, budget()).ask("x"))
-        raise AssertionError("should raise")
-    except ProviderError:
-        pass
     assert llm.plain_calls == 0
 
 

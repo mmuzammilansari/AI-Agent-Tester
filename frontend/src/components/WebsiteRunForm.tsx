@@ -6,7 +6,7 @@ import { Bot, Globe, MessageSquareText, Rocket, ShieldCheck } from "lucide-react
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Alert, Button, Card, Field, inputClass, PageHeader } from "@/components/ui";
-import { errorMessage, post } from "@/lib/api";
+import { ApiError, errorMessage, post } from "@/lib/api";
 import type { RunRecord, WebsiteRunConfig } from "@/lib/types";
 
 const CHECKS: [string, string][] = [
@@ -54,7 +54,10 @@ export function WebsiteRunForm() {
       const run = await post<RunRecord>("/website-runs", body);
       router.push(`/runs/${run.run_id}`);
     } catch (err) {
-      setError(errorMessage(err));
+      // 404 here means the backend is older than this page (no /website-runs yet), not the site
+      setError(err instanceof ApiError && err.status === 404
+        ? "The backend doesn't have website checks yet (it is running an older version). Redeploy the backend (Railway → backend → Deployments) or restart it locally, then try again."
+        : errorMessage(err));
       setBusy(false);
     }
   }

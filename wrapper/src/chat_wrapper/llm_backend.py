@@ -60,7 +60,7 @@ class LLMBackend:
                         available = [m["id"].removeprefix("models/") for m in r.json().get("data", [])
                                      if isinstance(m, dict) and "id" in m]
                 except (httpx.HTTPError, ValueError):
-                    pass
+                    log.debug("model: (httpx.HTTPError, ValueError) ignored", exc_info=True)
                 self._model = pick_model(self.s.llm_provider, available)
                 log.info("using model %s", self._model)
         return self._model

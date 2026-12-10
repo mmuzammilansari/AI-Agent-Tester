@@ -28,5 +28,8 @@
     "tailwindcss": "4.3.3",
     "typescript": "^5",
     "@types/three": "^0.187.0"
+  },
+  "overrides": {
+    "@grpc/grpc-js": "^1.14.7"
   }
 }
