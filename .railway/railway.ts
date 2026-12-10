@@ -3,6 +3,7 @@
 //   backend   FastAPI API, private only, SQLite on a 1 GB volume at /data
 //   frontend  Next.js website, the only public URL people open
 //   demo-bot  MAJU Helper dummy bot, public so the API can test it in production
+//   wrapper   chat wrapper (wrapper/): POST /chat in front of an LLM provider, public
 //
 // Use (after `npm i -g @railway/cli` and `npm install railway` in this folder):
 //   railway login
@@ -67,5 +68,21 @@ export default defineRailway(() => {
     env: { PORT: "8001", APP_ENV: "prod" },
   });
 
-  return project("agent-tester", { resources: [backend, frontend, demoBot, data] });
+  // Optional: POST /chat in front of an LLM provider (wrapper/README.md). Public, protected by
+  // WRAPPER_API_KEY, which the tester sends as a custom header (X-API-Key).
+  const wrapper = service("wrapper", {
+    source: github(REPO, { branch: BRANCH, rootDirectory: "wrapper" }),
+    healthcheck: "/health",
+    env: {
+      PORT: "8002",
+      WRAPPER_MODE: "llm",
+      LLM_PROVIDER: "groq",
+      LLM_MODEL: "",
+      WRAPPER_API_KEY: preserve(),
+      LLM_API_KEY: preserve(),
+      SYSTEM_PROMPT: preserve(),
+    },
+  });
+
+  return project("agent-tester", { resources: [backend, frontend, demoBot, wrapper, data] });
 });

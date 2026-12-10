@@ -99,7 +99,7 @@ Add your email to `ADMIN_EMAILS` in `backend/.env` to open the admin panel.
 
 ```powershell
 cd backend
-uv run pytest -q                    # all 168 tests, about 30 s, no network, no keys
+uv run pytest -q                    # all 183 tests, about 30 s, no network, no keys
 uv run pytest tests/golden -v       # the golden set only (5 s)
 uv run python scripts/check_backend.py --mock   # 38 checks with your real .env and Firebase
 ```
@@ -114,8 +114,8 @@ pipeline and the scoring rules, not the quality of a real LLM.
 ## Deploy
 
 Railway, three services from this repo: `backend` (private, SQLite volume), `frontend`
-(public), `demo-bot` (public). Step-by-step with every variable to paste:
-[docs/deploy-railway.md](docs/deploy-railway.md).
+(public), `demo-bot` (public), plus an optional `wrapper` (public). Step-by-step with every
+variable to paste: [docs/deploy-railway.md](docs/deploy-railway.md).
 
 ## Demo
 
@@ -127,9 +127,10 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
 |---|---|
 | `backend/src/agent_tester/` | API (`api.py`), auth, vault, LLM factory, connector + SSRF guard, graph, agents, scoring, report |
 | `backend/src/agent_tester/dummy_bot.py` | MAJU Helper, the demo bot with 8 planted weaknesses |
-| `backend/tests/` | 168 tests, including `golden/` |
+| `backend/tests/` | 183 tests, including `golden/` |
 | `backend/scripts/` | Demo script for each chunk and `check_backend.py` |
 | `frontend/src/` | Next.js pages, the API proxy, 3D lab components |
+| `wrapper/` | Optional `POST /chat` wrapper in front of an LLM provider or a public chat widget ([README](wrapper/README.md)) |
 | `docker-compose.yml`, `*/Dockerfile` | Docker setup |
 | `.railway/railway.ts` | Railway setup as code (optional) |
 | `docs/` | One guide per chunk, plus [PLAN.md](docs/PLAN.md), [security-and-speed.md](docs/security-and-speed.md), [admin-panel.md](docs/admin-panel.md), [api-key-guide.md](docs/api-key-guide.md), [frontend-3d.md](docs/frontend-3d.md) |
@@ -140,4 +141,6 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
   and small teams; a bigger setup would move the queue to Redis and the database to Postgres.
 - A report is only as good as the judge model. Use a different provider for the judge than for
   the question writer (the report shows LOW confidence otherwise).
-- The bot under test must take a JSON message and return a JSON answer over HTTP.
+- The bot under test must take a JSON message and return a JSON answer over HTTP. Extra auth
+  goes in **Custom headers** on New evaluation. A bot with no API can be put behind the
+  [chat wrapper](wrapper/README.md).

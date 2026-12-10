@@ -113,6 +113,36 @@ generate the two public domains (Railway doesn't put generated domains in the fi
 I couldn't run this against a Railway account from here, so if `plan` reports an error, use
 the dashboard steps above. They create the same thing.
 
+## Optional: the chat wrapper
+
+`wrapper/` is a small FastAPI app with `POST /chat` that fronts an LLM provider (or, experimentally,
+a public chat widget). Deploy it as a fourth service when you want to test "a prompt on a model"
+or a bot that has no API of its own. Details: [wrapper/README.md](../wrapper/README.md).
+
+1. **+ Create > GitHub Repo**, same repo. Name it `wrapper`, **Root Directory** `wrapper`,
+   Healthcheck Path `/health`. Networking > **Generate Domain** (port `8002`).
+2. Variables:
+   ```
+   PORT=8002
+   WRAPPER_MODE=llm
+   WRAPPER_API_KEY=<new long random string>
+   LLM_PROVIDER=groq
+   LLM_API_KEY=<your Groq / OpenAI / Gemini key>
+   LLM_MODEL=
+   SYSTEM_PROMPT=You are MAJU Helper, the admissions assistant for MAJU university...
+   ```
+   `LLM_MODEL` empty picks a model your key can use. Set `WRAPPER_API_KEY`: the URL is public and
+   every message spends your LLM key.
+3. Check `https://<wrapper domain>/health` shows `{"status":"ok","mode":"llm",...}`.
+4. In the tester, **New evaluation**: URL `https://<wrapper domain>/chat`, Conversation memory
+   **Session ID field**, and under **Custom headers** add `X-API-Key` = your `WRAPPER_API_KEY`.
+   Set "Which LLM does the bot use?" to the wrapper's provider so the judge uses a different one.
+
+Widget mode needs Chromium in the image: add the variable `WITH_BROWSER=1` to the wrapper service
+(Railway passes service variables to the Docker build for every `ARG` the Dockerfile declares),
+plus `WRAPPER_MODE=widget` and the `WIDGET_*` selectors. The image grows by about 500 MB and each
+open conversation keeps a browser page in memory.
+
 ## Things to know
 
 - **One backend replica only.** Runs are queued in memory and the database is one SQLite file,

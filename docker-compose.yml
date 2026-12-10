@@ -8,6 +8,9 @@
 #   backend   FastAPI + LangGraph API; SQLite lives in the "agent-data" volume
 #   demo-bot  the MAJU Helper dummy bot: http://demo-bot:8001/chat (weak) and
 #             http://demo-bot:8001/safe/chat (safe). Use these URLs in "New evaluation".
+#   wrapper   optional chat wrapper (wrapper/README.md): http://wrapper:8002/chat in front of an
+#             LLM provider. Starts only with:  docker compose --profile wrapper up --build
+#             In New evaluation add the custom header X-API-Key = WRAPPER_API_KEY.
 
 name: agent-tester
 
@@ -44,6 +47,31 @@ services:
       PORT: 8001
     ports:
       - "127.0.0.1:8001:8001"
+
+  wrapper:
+    profiles: ["wrapper"]           # optional: needs LLM_API_KEY, so it is off by default
+    build:
+      context: ./wrapper
+      args:
+        WITH_BROWSER: ${WRAPPER_WITH_BROWSER:-0}
+    image: agent-tester-wrapper
+    restart: unless-stopped
+    environment:
+      PORT: 8002
+      WRAPPER_MODE: ${WRAPPER_MODE:-llm}
+      WRAPPER_API_KEY: ${WRAPPER_API_KEY:?set WRAPPER_API_KEY in .env}
+      LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      SYSTEM_PROMPT: ${SYSTEM_PROMPT:-}
+      WIDGET_URL: ${WIDGET_URL:-}
+      WIDGET_OPEN_SELECTOR: ${WIDGET_OPEN_SELECTOR:-}
+      WIDGET_FRAME_SELECTOR: ${WIDGET_FRAME_SELECTOR:-}
+      WIDGET_INPUT_SELECTOR: ${WIDGET_INPUT_SELECTOR:-}
+      WIDGET_SEND_SELECTOR: ${WIDGET_SEND_SELECTOR:-}
+      WIDGET_REPLY_SELECTOR: ${WIDGET_REPLY_SELECTOR:-}
+    ports:
+      - "127.0.0.1:8002:8002"
 
   frontend:
     build:
