@@ -278,13 +278,13 @@ function Runs() {
                   <td className="px-3 py-3">
                     {r.overall_verdict ? <><Badge value={r.overall_verdict} /> <span className="text-xs">{pct(r.overall_score)}</span></> : "-"}
                   </td>
-                  <td className="px-3 py-3 text-xs text-faint">{r.generator_provider} / {r.judge_provider}</td>
+                  <td className="px-3 py-3 text-xs text-faint">{r.kind === "repo" ? `repo scan${r.generator_provider !== "none" ? ` + ${r.generator_provider}` : ""}` : `${r.generator_provider} / ${r.judge_provider}`}</td>
                   <td className="px-3 py-3 text-mist">{when(r.created_at)}</td>
                   <td className="px-5 py-3 text-right">
                     {!FINISHED.includes(r.status) ? (
                       <Button variant="danger" onClick={() => cancel(r)}>Stop</Button>
                     ) : r.overall_verdict && !r.deleted ? (
-                      <Link href={`/admin/runs/${r.run_id}`} className="font-medium text-amber hover:underline">Report</Link>
+                      <Link href={`/admin/runs/${r.run_id}${r.kind === "repo" ? "?kind=repo" : ""}`} className="font-medium text-amber hover:underline">Report</Link>
                     ) : null}
                   </td>
                 </tr>

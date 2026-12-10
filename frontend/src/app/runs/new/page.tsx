@@ -1,14 +1,16 @@
 "use client";
-// New evaluation: a guided setup in five steps that builds the same RunConfig for POST /runs
-// as before. The server checks everything again (authorized box, SSRF guard, saved keys,
+// New evaluation. Two tabs: "Evaluate bot" (a guided setup in five steps that builds the
+// RunConfig for POST /runs) and "Evaluate repo" (Chunk 13, RepoRunForm: POST /repo-runs).
+// Bot setup: as before. The server checks everything again (authorized box, SSRF guard, saved keys,
 // limits), so this page only helps. The target robot on the right reacts to the real
 // connection check.
-import { ArrowLeft, ArrowRight, Check, ClipboardPaste, Globe, KeyRound, MonitorSmartphone, Plug, Plus, Rocket, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, Check, ClipboardPaste, FolderGit2, Globe, KeyRound, MonitorSmartphone, Plug, Plus, Rocket, Sparkles, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Portrait } from "@/components/lab/Portrait";
+import { RepoRunForm } from "@/components/RepoRunForm";
 import { Alert, Button, Card, EmptyState, Field, inputClass, LinkButton, PageHeader, PageLoading } from "@/components/ui";
 import type { RobotState } from "@/lib/agents";
 import { api, errorMessage, post } from "@/lib/api";
@@ -82,8 +84,32 @@ const STEPS = ["Target", "Request format", "Agents", "Reference facts", "Review 
 export default function NewRunPage() {
   return (
     <Suspense fallback={<PageLoading />}>
-      <NewRun />
+      <NewRunTabs />
     </Suspense>
+  );
+}
+
+function NewRunTabs() {
+  const { user } = useRequireAuth();
+  const router = useRouter();
+  const params = useSearchParams();
+  const mode = params.get("mode") === "repo" ? "repo" : "bot";
+  if (!user) return <PageLoading />;
+  const tabs = [["bot", "Evaluate bot", <Bot key="b" size={15} aria-hidden />, "Send test questions to a running chatbot"],
+                ["repo", "Evaluate repo", <FolderGit2 key="r" size={15} aria-hidden />, "Scan the code: no API key needed"]] as const;
+  return (
+    <div className="space-y-5">
+      <div role="tablist" aria-label="What to evaluate" className="inline-flex flex-wrap gap-1 rounded-panel border border-line bg-lab-panel p-1">
+        {tabs.map(([id, label, icon, hint]) => (
+          <button key={id} role="tab" type="button" aria-selected={mode === id} title={hint}
+            onClick={() => router.replace(id === "repo" ? "/runs/new?mode=repo" : "/runs/new")}
+            className={`inline-flex items-center gap-2 rounded-tile px-4 py-2 text-sm font-semibold transition ${mode === id ? "bg-amber text-amber-ink" : "text-mist hover:bg-lab-raised hover:text-ink"}`}>
+            {icon} {label}
+          </button>
+        ))}
+      </div>
+      {mode === "repo" ? <RepoRunForm /> : <NewRun />}
+    </div>
   );
 }
 
@@ -209,6 +235,7 @@ function NewRun() {
         <PageHeader eyebrow="New evaluation" title="First, connect a model" />
         <EmptyState icon={<Plug size={28} />} title="The crew needs an LLM key" action={<LinkButton href="/keys">Add a key</LinkButton>}>
           The testing agents run on your own key. Groq and Gemini have free keys.
+          {" "}No key? You can still <Link href="/runs/new?mode=repo" className="underline">scan a code repo</Link>.
         </EmptyState>
       </div>
     );

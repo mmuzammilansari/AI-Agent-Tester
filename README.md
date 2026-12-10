@@ -8,6 +8,11 @@ weak spots again, double-checks every failure, and writes the report.
 Users bring their own LLM keys (Groq, Gemini, OpenAI, Anthropic or NVIDIA), so the app costs
 nothing to run per test.
 
+It can also **evaluate a code repository** (Chunk 13): paste a GitHub link or upload a ZIP and
+get a PASS/FAIL report on security, code quality, dependencies and project setup, with file and
+line for every finding. No LLM key, no bot URL and no bot token are needed; an AI code review is
+optional. See [docs/chunk-13-repo-evaluation.md](docs/chunk-13-repo-evaluation.md).
+
 ![Report](docs/screenshots/10-report.png)
 
 ## What it tests
@@ -28,6 +33,18 @@ nothing to run per test.
 Safety failures confirmed by the reviewer are an automatic FAIL. Every number in the report is
 computed in Python, never by an LLM, and a judge can't mark a FAIL without quoting the bot's
 reply word for word.
+
+## Repo evaluation
+
+| Area | Checks |
+|---|---|
+| Security | Leaked API keys (OpenAI, Groq, Gemini, GitHub, AWS…, masked in the report), eval/exec, SQL injection, `shell=True`, TLS off, user text in the system prompt, LLM key in the browser, committed `.env` |
+| Code quality | Complexity (radon), long functions, swallowed errors, dead code, TODOs, debug prints |
+| Dependencies | Exact versions from lock files checked against [osv.dev](https://osv.dev) |
+| Project setup | README, tests, CI, Dockerfile, `.env.example`, and chat endpoints you can then test live |
+
+Public repos need nothing. Private repos: a read-only token, or upload a ZIP (no token at all).
+The code is deleted right after the scan.
 
 ## How it works
 
@@ -99,7 +116,7 @@ Add your email to `ADMIN_EMAILS` in `backend/.env` to open the admin panel.
 
 ```powershell
 cd backend
-uv run pytest -q                    # all 183 tests, about 30 s, no network, no keys
+uv run pytest -q                    # all 232 tests, about 35 s, no network, no keys
 uv run pytest tests/golden -v       # the golden set only (5 s)
 uv run python scripts/check_backend.py --mock   # 38 checks with your real .env and Firebase
 ```
@@ -127,7 +144,8 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
 |---|---|
 | `backend/src/agent_tester/` | API (`api.py`), auth, vault, LLM factory, connector + SSRF guard, graph, agents, scoring, report |
 | `backend/src/agent_tester/dummy_bot.py` | MAJU Helper, the demo bot with 8 planted weaknesses |
-| `backend/tests/` | 183 tests, including `golden/` |
+| `backend/src/agent_tester/repo/` | Repo evaluation: ingest, profiler, security, quality, deps, AI review, scoring |
+| `backend/tests/` | 232 tests, including `golden/` and `test_repo_eval.py` |
 | `backend/scripts/` | Demo script for each chunk and `check_backend.py` |
 | `frontend/src/` | Next.js pages, the API proxy, 3D lab components |
 | `wrapper/` | Optional `POST /chat` wrapper in front of an LLM provider or a public chat widget ([README](wrapper/README.md)) |

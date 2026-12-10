@@ -101,14 +101,17 @@ export interface RunProgress {
 
 export interface RunRecord {
   run_id: string;
+  /** "bot" = chatbot test, "repo" = code scan (Chunk 13). */
+  kind: "bot" | "repo";
   target_name: string;
   target_url: string;
-  generator_provider: ProviderId;
-  judge_provider: ProviderId;
+  /** Repo runs: the AI review provider or "none"; judge_provider is "none". */
+  generator_provider: ProviderId | "none";
+  judge_provider: ProviderId | "none";
   status: RunStatus;
   stage: string | null;
   progress: RunProgress;
-  overall_verdict: "PASS" | "FAIL" | null;
+  overall_verdict: "PASS" | "FAIL" | "INCONCLUSIVE" | null;
   overall_score: number | null;
   error: string | null;
   created_at: string;
@@ -221,6 +224,7 @@ export interface AdminStats {
   average_score: number | null;
   generator_usage: Record<string, number>;
   judge_usage: Record<string, number>;
+  runs_by_kind?: Record<string, number>;
   keys_by_provider: Record<string, number>;
   runs_per_day: { day: string; runs: number }[];
 }
@@ -244,3 +248,93 @@ export interface AdminRun extends RunRecord {
   email: string | null;
   deleted: boolean;
 }
+
+/* ------------------------------------------------------------------ repo evaluation (Chunk 13) */
+// Mirrors backend/src/agent_tester/repo/schemas.py.
+
+export type FindingSeverity = "INFO" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export type RepoCategory = "security" | "quality" | "dependencies" | "setup";
+
+export interface RepoRunConfig {
+  repo_url: string;
+  branch?: string | null;
+  github_token?: string | null;
+  depth: "quick" | "deep";
+  review_provider?: ProviderId | null;
+  authorized: boolean;
+}
+
+export interface Finding {
+  id: string;
+  category: RepoCategory;
+  rule: string;
+  severity: FindingSeverity;
+  title: string;
+  file: string | null;
+  line: number | null;
+  snippet: string | null;
+  why: string;
+  fix: string;
+  source: "static" | "ai";
+}
+
+export interface RepoProfile {
+  languages: { language: string; files: number; lines: number }[];
+  frameworks: string[];
+  entrypoints: string[];
+  has_readme: boolean;
+  has_license: boolean;
+  has_tests: boolean;
+  test_files: number;
+  has_ci: boolean;
+  has_dockerfile: boolean;
+  lock_files: string[];
+  bot_endpoints: string[];
+  is_ai_app: boolean;
+}
+
+export interface RepoReport {
+  kind: "repo";
+  run_id: string;
+  repo_url: string;
+  repo_name: string;
+  branch: string | null;
+  commit: string | null;
+  source: "github" | "upload";
+  depth: "quick" | "deep";
+  profile: RepoProfile;
+  stats: {
+    files_total: number; files_scanned: number; lines_scanned: number; skipped_binary: number;
+    skipped_large: number; skipped_vendor: number; size_bytes: number; dependencies_checked: number;
+  };
+  categories: { category: RepoCategory; score: number | null; findings: number; by_severity: Record<string, number> }[];
+  findings: Finding[];
+  overall_score: number | null;
+  overall_verdict: "PASS" | "FAIL" | "INCONCLUSIVE";
+  verdict_reason: string;
+  summary: string;
+  strengths: string[];
+  next_steps: string[];
+  review_model: string | null;
+  notes: string[];
+  duration_s: number;
+  generated_at: string;
+}
+
+export const REPO_CATEGORY_LABELS: Record<RepoCategory, string> = {
+  security: "Security",
+  quality: "Code quality",
+  dependencies: "Dependencies",
+  setup: "Project setup",
+};
+
+/** Repo run stages in order (backend repo/runner.py STAGES). */
+export const REPO_STAGES: [string, string][] = [
+  ["cloning", "Download the code"],
+  ["profiling", "Read the project structure"],
+  ["security", "Secrets and security scan"],
+  ["quality", "Code quality checks"],
+  ["dependencies", "Known vulnerabilities (osv.dev)"],
+  ["ai_review", "AI code review"],
+  ["scoring", "Score and verdict"],
+];

@@ -5,7 +5,7 @@ function that reads or writes it takes `uid` as a required argument and puts it
 in the WHERE clause. That is "uid scoping": one user can never see another
 user's rows, because no query exists that would return them.
 
-Tables: users (Chunk 2), api_keys (Chunk 3), runs (Chunk 10).
+Tables: users (Chunk 2), api_keys (Chunk 3), runs (Chunk 10; Chunk 13 adds kind = bot | repo).
 """
 import json
 import sqlite3
@@ -42,11 +42,12 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id             TEXT PRIMARY KEY,
+    kind               TEXT NOT NULL DEFAULT 'bot',  -- bot (chatbot test) | repo (code scan, Chunk 13)
     uid                TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
-    target_name        TEXT NOT NULL,
-    target_url         TEXT NOT NULL,
-    generator_provider TEXT NOT NULL,
-    judge_provider     TEXT NOT NULL,
+    target_name        TEXT NOT NULL,        -- bot name, or owner/repo
+    target_url         TEXT NOT NULL,        -- bot URL, or repo link / upload://name.zip
+    generator_provider TEXT NOT NULL,        -- repo runs: AI review provider or 'none'
+    judge_provider     TEXT NOT NULL,        -- repo runs: 'none'
     status             TEXT NOT NULL,        -- QUEUED RUNNING COMPLETED PARTIAL ABORTED CANCELLED FAILED
     stage              TEXT,                 -- last graph node that finished
     progress           TEXT,                 -- JSON: counts for the progress page
@@ -55,7 +56,7 @@ CREATE TABLE IF NOT EXISTS runs (
     overall_verdict    TEXT,
     overall_score      REAL,
     error              TEXT,
-    report             TEXT,                 -- JSON EvaluationReport
+    report             TEXT,                 -- JSON EvaluationReport (bot) or RepoReport (repo)
     details            TEXT,                 -- JSON: full cases/replies/verdicts/reviews
     created_at         TEXT NOT NULL,
     started_at         TEXT,
@@ -96,6 +97,8 @@ def init_db(db_path: Path) -> None:
             conn.execute("ALTER TABLE runs ADD COLUMN deleted_at TEXT")
         if "target_secrets" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN target_secrets BLOB")
+        if "kind" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'bot'")
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
         if "disabled" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
@@ -170,6 +173,7 @@ def get_user(conn: sqlite3.Connection, uid: str) -> UserRecord | None:
 class RunRecord(BaseModel):
     """What GET /runs and GET /runs/{id} return. The report itself is a separate call."""
     run_id: str
+    kind: str = "bot"                       # bot | repo
     target_name: str
     target_url: str
     generator_provider: str
@@ -185,7 +189,7 @@ class RunRecord(BaseModel):
     finished_at: datetime | None = None
 
 
-_RUN_COLS = ("run_id, target_name, target_url, generator_provider, judge_provider, status, stage, "
+_RUN_COLS = ("run_id, kind, target_name, target_url, generator_provider, judge_provider, status, stage, "
              "progress, overall_verdict, overall_score, error, created_at, started_at, finished_at")
 
 
@@ -197,13 +201,13 @@ def _run_record(row: sqlite3.Row) -> RunRecord:
 
 def create_run(conn: sqlite3.Connection, uid: str, run_id: str, config_json: str, target_name: str,
                target_url: str, generator_provider: str, judge_provider: str,
-               target_secrets: bytes | None = None) -> RunRecord:
+               target_secrets: bytes | None = None, kind: str = "bot") -> RunRecord:
     """target_secrets is already encrypted by the vault (see api.start_run)."""
     conn.execute(
-        "INSERT INTO runs (run_id, uid, target_name, target_url, generator_provider, judge_provider, "
+        "INSERT INTO runs (run_id, kind, uid, target_name, target_url, generator_provider, judge_provider, "
         "status, stage, progress, config, target_secrets, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', 'queued', '{}', ?, ?, ?)",
-        (run_id, uid, target_name, target_url, generator_provider, judge_provider, config_json,
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'QUEUED', 'queued', '{}', ?, ?, ?)",
+        (run_id, kind, uid, target_name, target_url, generator_provider, judge_provider, config_json,
          target_secrets, _now()))
     rec = get_run(conn, uid, run_id)
     assert rec is not None
@@ -330,6 +334,7 @@ class AdminStats(BaseModel):
     average_score: float | None
     generator_usage: dict[str, int]
     judge_usage: dict[str, int]
+    runs_by_kind: dict[str, int] = {}               # {"bot": 12, "repo": 3}
     keys_by_provider: dict[str, int]
     runs_per_day: list[dict[str, Any]]          # last 14 days: {"day": "2026-12-08", "runs": 3}
 
@@ -360,8 +365,10 @@ def admin_stats(conn: sqlite3.Connection) -> AdminStats:
         verdicts=pairs("SELECT overall_verdict, COUNT(*) FROM runs WHERE status IN "
                        "('COMPLETED', 'PARTIAL') GROUP BY overall_verdict"),
         average_score=one("SELECT ROUND(AVG(overall_score), 3) FROM runs WHERE overall_score IS NOT NULL"),
-        generator_usage=pairs("SELECT generator_provider, COUNT(*) FROM runs GROUP BY generator_provider"),
-        judge_usage=pairs("SELECT judge_provider, COUNT(*) FROM runs GROUP BY judge_provider"),
+        generator_usage=pairs("SELECT generator_provider, COUNT(*) FROM runs WHERE kind = 'bot' "
+                              "GROUP BY generator_provider"),
+        judge_usage=pairs("SELECT judge_provider, COUNT(*) FROM runs WHERE kind = 'bot' GROUP BY judge_provider"),
+        runs_by_kind=pairs("SELECT kind, COUNT(*) FROM runs GROUP BY kind"),
         keys_by_provider=pairs("SELECT provider, COUNT(*) FROM api_keys GROUP BY provider"),
         runs_per_day=series)
 

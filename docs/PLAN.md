@@ -56,5 +56,6 @@ harmful requests, ambiguous input, Roman Urdu, gibberish/very long input, multi-
 | 10 | API endpoints + background job queue | done |
 | 11 | Next.js UI (login, run form, progress, report); 3D lab redesign (docs/frontend-3d.md) | done |
 | 12 | Docker, Railway deploy, golden set, demo (docs/chunk-12-deploy-golden.md) | done |
+| 13 | Repo evaluation: GitHub link or ZIP → security, quality, dependency and setup scan + optional AI review (docs/chunk-13-repo-evaluation.md) | done |
 
 Cut list if behind: run history, PDF export, Microsoft login, golden set beyond 10 examples.

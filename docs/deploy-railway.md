@@ -145,6 +145,11 @@ open conversation keeps a browser page in memory.
 
 ## Things to know
 
+- Repo evaluation (Chunk 13): the backend image already has `git`. Scans need outbound HTTPS to
+  github.com / gitlab.com / bitbucket.org and api.osv.dev (Railway allows it). Code is unpacked in
+  `/tmp/repos` (not on the volume) and deleted after each scan. Optional variables:
+  `REPO_MAX_MB`, `REPO_DEADLINE_S`, `REPO_OSV_ENABLED`.
+
 - **One backend replica only.** Runs are queued in memory and the database is one SQLite file,
   so don't scale the backend above 1. Restarting it marks any unfinished run as FAILED.
 - **Deploys restart runs.** A deploy while someone is running an evaluation ends that run.

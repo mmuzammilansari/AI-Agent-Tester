@@ -141,6 +141,18 @@ providers (Groq, Google Gemini, OpenAI, Anthropic, NVIDIA).
 | TR-FE-4 | WebGL is loaded only in the browser (`next/dynamic`, `ssr: false`); without WebGL a 2D SVG blueprint is shown. |
 | TR-FE-5 | Every text colour pair meets WCAG AA (4.5:1). Reduced motion is respected. |
 
+### 4.8 Repo evaluation (Chunk 13)
+
+| ID | Requirement |
+|---|---|
+| TR-REPO-1 | `POST /repo-runs` takes an https link on `REPO_ALLOWED_HOSTS` (default github.com, gitlab.com, bitbucket.org); `POST /repo-runs/upload` takes a ZIP. Both return 202 and share the run limits of TR-JOB-6. |
+| TR-REPO-2 | Clone: `git clone --depth 1`, https only, no prompts, no hooks, symlinks off; a token travels only in environment variables and is scrubbed from errors. ZIP: no absolute or `..` paths, no symlinks, size checked while writing. Cap `REPO_MAX_MB` (200). |
+| TR-REPO-3 | The code is deleted when the scan ends, also on failure or cancel. |
+| TR-REPO-4 | Static checks need no LLM key: secrets (masked in every output), Python `ast` security rules, JS/TS patterns, config, radon complexity, quality rules, setup checklist, osv.dev lookup of lock-file versions (deep scan). |
+| TR-REPO-5 | Optional AI review with a saved key; each comment must quote code found in the file, otherwise it is dropped. AI comments never change the score. |
+| TR-REPO-6 | Score per area (Security 40, Quality 25, Dependencies 20, Setup 15); FAIL on any critical finding, Security < 50 or overall < 60; INCONCLUSIVE with no source code. |
+| TR-REPO-7 | `git` must be installed in the backend image. |
+
 ## 5. Non-functional requirements
 
 | ID | Area | Requirement | Built value |

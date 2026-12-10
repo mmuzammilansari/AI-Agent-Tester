@@ -83,6 +83,31 @@ class Settings(BaseSettings):
     max_concurrent_runs: int = Field(default=2, ge=1)
     max_runs_per_user_per_day: int = Field(default=5, ge=1)
 
+    # ---- repo evaluation (Chunk 13) ----
+    # Only https links to these hosts can be cloned (no file://, ssh, or internal hosts).
+    repo_allowed_hosts: Annotated[list[str], NoDecode] = ["github.com", "gitlab.com", "bitbucket.org"]
+    repo_max_mb: int = Field(default=200, ge=1)               # whole repo / ZIP after unpacking
+    repo_max_files: int = Field(default=5000, ge=10)          # files walked
+    repo_max_file_kb: int = Field(default=1024, ge=1)         # bigger files are skipped
+    repo_max_scan_mb: int = Field(default=40, ge=1)           # text read into memory in total
+    repo_clone_timeout_s: int = Field(default=120, ge=5)
+    repo_deadline_s: int = Field(default=300, ge=30)
+    repo_osv_enabled: bool = True                             # known-CVE lookup on osv.dev
+    repo_osv_url: str = "https://api.osv.dev"
+    repo_work_dir: str = ""                                   # empty = <DATA_DIR>/repos
+
+    @field_validator("repo_allowed_hosts", mode="before")
+    @classmethod
+    def _split_hosts(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            if v.startswith("["):
+                import json
+                v = json.loads(v)
+            else:
+                v = v.split(",")
+        return [x.strip().lower() for x in v if x and x.strip()]
+
     @field_validator("admin_emails", "admin_uids", mode="before")
     @classmethod
     def _split_list(cls, v):
@@ -139,6 +164,11 @@ class Settings(BaseSettings):
     @property
     def db_path(self) -> Path:
         return self.resolve(self.data_dir) / "app.db"
+
+    @property
+    def repo_dir(self) -> Path:
+        """Where repos are cloned for a scan (each run gets its own folder, deleted after)."""
+        return self.resolve(self.repo_work_dir) if self.repo_work_dir else self.resolve(self.data_dir) / "repos"
 
 
 @lru_cache

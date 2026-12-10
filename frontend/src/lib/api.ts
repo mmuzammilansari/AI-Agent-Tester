@@ -33,7 +33,8 @@ async function authHeader(): Promise<Record<string, string>> {
 
 export async function apiRaw(path: string, init: RequestInit = {}, auth = true): Promise<Response> {
   const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
-  if (init.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  // FormData (file upload) sets its own multipart Content-Type with the boundary.
+  if (init.body && !(init.body instanceof FormData) && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
   if (auth) Object.assign(headers, await authHeader());
   let res: Response;
   try {
@@ -64,6 +65,8 @@ export const post = <T>(path: string, body?: unknown) =>
 export const put = <T>(path: string, body: unknown) =>
   api<T>(path, { method: "PUT", body: JSON.stringify(body) });
 export const del = (path: string) => api<void>(path, { method: "DELETE" });
+/** multipart/form-data POST (file uploads). */
+export const postForm = <T>(path: string, form: FormData) => api<T>(path, { method: "POST", body: form });
 
 /** Download a file from an authenticated endpoint (a plain <a href> can't send the token). */
 export async function download(path: string, filename: string): Promise<void> {

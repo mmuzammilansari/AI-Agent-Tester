@@ -511,4 +511,23 @@ no admission words → answer anyway (weak) or decline (safe).
 | `golden/test_golden.py` | 11 canned bots, expected verdicts in `cases.json` | Full pipeline, mock agents |
 | `scripts/check_backend.py` | 38 end-to-end checks with real Firebase | `--mock` free or real LLM |
 
-Total: 168 tests, about 30 s, no network and no keys needed.
+Total: 232 tests (49 in `test_repo_eval.py`), about 35 s, no network and no keys needed.
+
+## 18. Repo evaluation (`repo/`, Chunk 13)
+
+| Module | Key functions |
+|---|---|
+| `ingest.py` | `parse_repo_url`, `github_precheck` (404 = private/missing, size cap), `clone_repo` (`git -c core.symlinks=false -c core.hooksPath=<devnull> -c credential.helper= -c protocol.file.allow=never clone --depth 1 --single-branch --no-tags`, env `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=https`, token as `http.extraHeader` via `GIT_CONFIG_*`), `extract_zip`, `walk_repo` -> `RepoTree` |
+| `profiler.py` | `profile_repo(tree)` -> (`RepoProfile`, setup findings); `find_routes` for chat endpoints |
+| `security.py` | `scan_secrets` (patterns + entropy + placeholder filter, `mask()`), `scan_python` (ast walk), `scan_js` (line rules), `scan_config`, `scan_security` (dedupe, max 25 per rule, test files one level lower) |
+| `quality.py` | `scan_quality`: radon `cc_visit`, long functions/files, bare except, dead code by word count, TODO/print/`any` counts |
+| `deps.py` | `collect_packages` (uv/poetry/Pipfile/npm/yarn/go/requirements), `audit_dependencies` (osv.dev `/v1/querybatch` + `/v1/vulns/{id}` for up to 40 ids) |
+| `review.py` | `RepoReviewer(BaseAgent[RepoReviewDraft])`, `pick_files` (endpoints, entrypoints, files with most findings; max 4 x 9,000 chars), `ground_comments` (quote must be in the file; line taken from where it is) |
+| `scoring.py` | `sort_and_number`, `category_scores` (penalty / repeat count), `overall`, `verdict`, `template_summary`, `next_steps` |
+| `runner.py` | `run_repo_eval(job, settings, on_stage, reviewer_builder, transport)`; CPU steps via `asyncio.to_thread`; `finally` deletes `REPO_WORK_DIR/<run_id>` |
+| `report_md.py` | `render_repo_markdown` |
+
+`jobs.RunManager.start_repo` / `_run_repo`: same semaphore as bot runs, `asyncio.wait_for(REPO_DEADLINE_S)`,
+`IngestError` -> ABORTED with its message, other errors -> FAILED, result saved as COMPLETED.
+Frontend: `RepoRunForm.tsx` (tab on `/runs/new?mode=repo`), `RepoRunView.tsx` (run page when
+`run.kind === "repo"`), `RepoReportView.tsx` (report with filters and links to the scanned commit).

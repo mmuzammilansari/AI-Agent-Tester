@@ -172,7 +172,8 @@ export function Badge({ value, className = "", paper = false }: { value: Status 
   );
 }
 
-const SEVERITY: Record<Severity, { bars: number; cls: string; paper: string }> = {
+const SEVERITY: Record<Severity | "INFO", { bars: number; cls: string; paper: string }> = {
+  INFO: { bars: 0, cls: "text-faint", paper: "text-paper-muted" },
   NONE: { bars: 0, cls: "text-faint", paper: "text-paper-muted" },
   LOW: { bars: 1, cls: "text-mist", paper: "text-paper-muted" },
   MEDIUM: { bars: 2, cls: "text-amber", paper: "text-paper-ink" },
@@ -181,7 +182,7 @@ const SEVERITY: Record<Severity, { bars: number; cls: string; paper: string }> =
 };
 
 /** Severity as a word plus a 4-step bar meter (readable without colour). */
-export function SeverityText({ value, paper = false }: { value: Severity; paper?: boolean }) {
+export function SeverityText({ value, paper = false }: { value: Severity | "INFO"; paper?: boolean }) {
   const s = SEVERITY[value];
   return (
     <span className={`inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold ${paper ? s.paper : s.cls}`}>

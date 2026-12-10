@@ -14,6 +14,9 @@ RUN uv sync --locked --no-dev --no-editable
 
 
 FROM python:3.12-slim-bookworm
+# git: repo evaluation (Chunk 13) clones the repo being scanned.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home app
 COPY --from=build /app/.venv /app/.venv
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -21,8 +24,9 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && chmod +x /usr/local/
 
 # HOST=auto listens on IPv4 and IPv6 (Railway's private network needs IPv6).
 # DATA_DIR holds the SQLite database: mount a volume here (Railway Volume or a docker-compose named volume).
+# REPO_WORK_DIR: scanned repos live here only during a scan (not on the volume).
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 \
-    APP_ENV=prod HOST=auto PORT=8000 DATA_DIR=/data
+    APP_ENV=prod HOST=auto PORT=8000 DATA_DIR=/data REPO_WORK_DIR=/tmp/repos
 WORKDIR /app
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \

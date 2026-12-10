@@ -11,6 +11,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Arena } from "@/components/lab/Arena";
+import { RepoRunView } from "@/components/RepoRunView";
 import { ReportView } from "@/components/ReportView";
 import { Alert, Badge, Button, Card, LinkButton, PageLoading, SectionTitle, useConfirm, when } from "@/components/ui";
 import { AGENT_BY_ID, agentForStage, arenaState, STAGE_ORDER, STAGE_TEXT, type AgentId } from "@/lib/agents";
@@ -53,7 +54,7 @@ export default function RunPage() {
       const r = await api<RunRecord>(`/runs/${id}`);
       setRun(r);
       note(r);
-      if (FINISHED.includes(r.status)) {
+      if (FINISHED.includes(r.status) && r.kind !== "repo") {   // repo runs: RepoRunView loads its report
         try {
           setReport(await api<EvaluationReport>(`/runs/${id}/report`));
         } catch (e) {
@@ -78,7 +79,7 @@ export default function RunPage() {
   }, [running, load]);
 
   const arena = useMemo(
-    () => run ? arenaState({ stage: run.stage, status: run.status, stepsDone: run.progress.steps_done ?? [], verdict: run.overall_verdict }) : null,
+    () => run ? arenaState({ stage: run.stage, status: run.status, stepsDone: run.progress.steps_done ?? [], verdict: run.overall_verdict === "INCONCLUSIVE" ? null : run.overall_verdict }) : null,
     [run],
   );
 
@@ -119,6 +120,9 @@ export default function RunPage() {
 
   if (error && !run) return <Alert>{error}</Alert>;
   if (!run || !arena) return <PageLoading label="Loading evaluation" />;
+  if (run.kind === "repo") {
+    return <RepoRunView run={run} error={error} busy={busy} onCancel={cancel} onRerun={runAgain} onDelete={remove} onError={setError} />;
+  }
   const p = run.progress;
   const done = new Set(p.steps_done ?? []);
   const focus: AgentId = selected ?? arena.active ?? "supervisor";

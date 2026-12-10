@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id             TEXT PRIMARY KEY,
+    kind               TEXT NOT NULL DEFAULT 'bot',  -- bot | repo (Chunk 13)
     uid                TEXT NOT NULL REFERENCES users(uid) ON DELETE CASCADE,
     target_name        TEXT NOT NULL,
     target_url         TEXT NOT NULL,
@@ -135,7 +136,7 @@ CREATE INDEX IF NOT EXISTS runs_by_user ON runs (uid, created_at);
 ### 3.2 Migrations
 
 `init_db()` runs on start-up: it creates missing tables and adds columns that older databases lack
-(`runs.deleted_at`, `runs.target_secrets`, `users.disabled`) with `ALTER TABLE`.
+(`runs.deleted_at`, `runs.target_secrets`, `runs.kind`, `users.disabled`) with `ALTER TABLE`.
 
 ### 3.3 Data rules
 
@@ -332,6 +333,19 @@ Exchange `error_code` values include `timeout`, `connect_error`, `redirect_not_f
 | scoring_version | "2.1" |
 | created_at | datetime |
 
+### 5.7 Repo evaluation (`repo/schemas.py`, Chunk 13)
+
+| Model | Fields |
+|---|---|
+| `RepoRunConfig` | repo_url (https, allowed host), branch? (letters, digits, `._/-`, no leading `-`), github_token? (SecretStr, sealed in `runs.target_secrets` as `{"github_token"}`), depth `quick`/`deep`, review_provider?, authorized |
+| `Finding` | id `F001…`, category security/quality/dependencies/setup, rule, severity INFO…CRITICAL, title, file?, line?, snippet? (secrets masked), why, fix, source static/ai |
+| `RepoProfile` | languages, frameworks, entrypoints, has_readme/license/tests/ci/dockerfile, test_files, lock_files, bot_endpoints, is_ai_app |
+| `RepoReport` | kind `repo`, run_id, repo_url, repo_name, branch, commit, source github/upload, depth, profile, stats, categories (score 0..1 or null), findings, overall_score 0..1, overall_verdict PASS/FAIL/INCONCLUSIVE, verdict_reason, summary, strengths, next_steps, review_model, notes, duration_s |
+
+For repo runs `runs.config` is `{"kind":"repo","source":"github"|"upload", repo_url, branch, depth, review_provider}`
+(never the token), `generator_provider` is the review provider or `none`, `judge_provider` is `none`,
+`runs.report` holds the `RepoReport` JSON.
+
 ## 6. Vault record format
 
 ```
@@ -384,9 +398,12 @@ Base URL behind the website proxy: `/api/backend`. Every request except `/health
 | GET | `/runs/{id}/report.md` | | Markdown file (`text/markdown`, attachment) | 404, 409 |
 | POST | `/runs/{id}/rerun` | | **202** `RunRecord` (new run, same settings, token and headers) | 404, 409 no saved settings / token missing, plus every `/runs` check |
 | POST | `/runs/{id}/cancel` | | `RunRecord` | 404, 409 already finished |
+| POST | `/repo-runs` | `RepoRunConfig` | **202** `RunRecord` (kind `repo`) | 422 not authorized / host not allowed / review key missing, 409, 429, 503 |
+| POST | `/repo-runs/upload` | multipart `file`, `depth`, `review_provider`, `authorized` | **202** `RunRecord` | 413 too big, 422, 409, 429, 503 |
+| GET | `/runs/{id}/repo-report` | | `RepoReport` | 404, 409 not a repo run / no report |
 | DELETE | `/runs/{id}` | | 204 (cancels first if running) | 404 |
 
-`RunRecord`: run_id, target_name, target_url, generator_provider, judge_provider, status, stage,
+`RunRecord`: run_id, kind, target_name, target_url, generator_provider, judge_provider, status, stage,
 progress, overall_verdict, overall_score, error, created_at, started_at, finished_at.
 
 ### 7.4 Admin (requires admin)

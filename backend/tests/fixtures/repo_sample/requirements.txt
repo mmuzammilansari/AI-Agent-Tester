@@ -1,0 +1,4 @@
+fastapi==0.100.0
+requests==2.19.0
+openai
+langchain

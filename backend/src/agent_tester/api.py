@@ -1,6 +1,7 @@
 """FastAPI app.
 Chunk 2: health, login sync, current user.  Chunk 3: provider guide + API-key vault.
 Chunk 4: target check.  Chunk 10: runs (start, progress, report, cancel, delete).
+Chunk 13: repo runs (POST /repo-runs, POST /repo-runs/upload, GET /runs/{id}/repo-report).
 
 Run it:  uv run agent-tester      (or: uv run uvicorn agent_tester.api:app --reload)
 Docs:    http://127.0.0.1:8000/docs
@@ -14,7 +15,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,9 @@ from agent_tester.ssrf import UnsafeTargetError, check_target_url
 from agent_tester.auth import AuthNotConfigured, AuthUser, get_current_user, require_admin
 from agent_tester.config import Settings, get_settings
 from agent_tester.providers import PROVIDERS, ProviderInfo
+from agent_tester.repo.report_md import render_repo_markdown
+from agent_tester.repo.runner import RepoJob
+from agent_tester.repo.schemas import RepoReport, RepoRunConfig
 from agent_tester.schemas import EvaluationReport, Provider, RunConfig, TargetConfig
 
 log = logging.getLogger("agent_tester.api")
@@ -82,14 +86,6 @@ ERROR_HELP = {
     "redirect_not_followed": "The URL redirects somewhere else. Use the final URL of the chat endpoint.",
     "bad_json": "The bot replied, but not with JSON. Check the URL points at the chat API, not a web page.",
     "missing_field": "The bot replied with JSON, but the reply field wasn't found. Check 'response_field'.",
-    # The bot wants a login. Owners often won't share a token, so point at the two ways round it.
-    "http_401": ("The bot wants a login (HTTP 401). If you can use it in your browser, paste a request "
-                 "copied as cURL (Browser session) so its cookie is sent, or ask the owner for a token."),
-    "http_403": ("The bot refused the request (HTTP 403). Paste a request copied as cURL from your browser "
-                 "(Browser session) so the same cookies and headers are sent, or use the widget wrapper."),
-    "bad_request_field": "The request field points into a list that is too short in Extra body fields.",
-    "http_404": "Nothing at that URL (HTTP 404). Use the chat API endpoint, not the website's page.",
-    "http_405": "That URL doesn't take POST (HTTP 405). It is probably a web page, not the chat API.",
 }
 
 
@@ -142,7 +138,7 @@ async def lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Agent Tester API", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="Agent Tester API", version="0.5.0", lifespan=lifespan)
 
     # ---- app key gate: a coarse "is this our frontend?" check before any route runs.
     # Firebase still decides WHO the user is; this only keeps random callers out.
@@ -287,6 +283,18 @@ def create_app() -> FastAPI:
                                  reply_preview=None if ex.error_code == "blocked_url" else preview)
 
     # ------------------------------------------------------------ Chunk 10: runs
+    def _check_limits(conn: sqlite3.Connection, user: AuthUser) -> None:
+        """One active run per user, the daily limit and server load. Bot and repo runs share them."""
+        if db.count_active_runs(conn, user.uid):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "You already have a run in progress. Wait for it or cancel it.")
+        since = datetime.now(timezone.utc) - timedelta(days=1)
+        if db.count_runs_since(conn, user.uid, since) >= settings.max_runs_per_user_per_day:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                                f"Daily limit reached ({settings.max_runs_per_user_per_day} runs per 24 hours)")
+        if db.count_active_runs(conn) >= settings.max_concurrent_runs + MAX_WAITING:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The server is busy. Try again in a few minutes.")
+
     async def _launch(config: RunConfig, user: AuthUser, conn: sqlite3.Connection,
                       runs: RunManager, v: vault.Vault) -> db.RunRecord:
         """Every check, then store and start. Shared by POST /runs and "Run again"."""
@@ -301,15 +309,7 @@ def create_app() -> FastAPI:
             if vault.get_key_info(conn, user.uid, p) is None:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                                     f"Save your {p.value} key on the Keys page first")
-        if db.count_active_runs(conn, user.uid):
-            raise HTTPException(status.HTTP_409_CONFLICT,
-                                "You already have a run in progress. Wait for it or cancel it.")
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        if db.count_runs_since(conn, user.uid, since) >= settings.max_runs_per_user_per_day:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
-                                f"Daily limit reached ({settings.max_runs_per_user_per_day} runs per 24 hours)")
-        if db.count_active_runs(conn) >= settings.max_concurrent_runs + MAX_WAITING:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "The server is busy. Try again in a few minutes.")
+        _check_limits(conn, user)
 
         db.ensure_user(conn, user.uid, user.email)
         run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -340,11 +340,13 @@ def create_app() -> FastAPI:
                     v: vault.Vault = Depends(vault.get_vault)):
         """Start a new run with the same settings, token and custom headers as an earlier one.
         Goes through every check of POST /runs again (daily limit included)."""
-        _my_run(conn, user.uid, run_id)
+        old = _my_run(conn, user.uid, run_id)
         found = db.get_run_config(conn, user.uid, run_id)
         assert found is not None
         config_json, sealed = found
         data = json.loads(config_json or "{}")
+        if old.kind == "repo":
+            return await _rerun_repo(data, run_id, sealed, user, conn, runs, v)
         if not data.get("target"):
             raise HTTPException(status.HTTP_409_CONFLICT, "This run has no saved settings. Start a new run.")
         secrets = open_target_secrets(v, user.uid, run_id, sealed)
@@ -358,6 +360,109 @@ def create_app() -> FastAPI:
         except ValueError:
             raise HTTPException(status.HTTP_409_CONFLICT, "The saved settings are no longer valid. Start a new run.")
         return await _launch(config, user, conn, runs, v)
+
+    # ------------------------------------------------------------ Chunk 13: repo runs
+    def _check_review_key(conn, uid: str, provider: Provider | None) -> None:
+        if provider is not None and vault.get_key_info(conn, uid, provider) is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                f"Save your {provider.value} key on the Keys page first, or turn the AI review off")
+
+    def _launch_repo(job: RepoJob, stored: dict, user: AuthUser, conn: sqlite3.Connection,
+                     runs: RunManager, sealed: bytes | None) -> db.RunRecord:
+        db.ensure_user(conn, user.uid, user.email)
+        rec = db.create_run(conn, user.uid, job.run_id, json.dumps(stored), job.name, job.url,
+                            job.review_provider or "none", "none", sealed, kind="repo")
+        conn.commit()
+        runs.start_repo(user.uid, job)
+        log.info("repo run %s started for %s (%s, token: %s)", job.run_id, user.uid, job.source,
+                 "yes" if job.token else "no")
+        return rec
+
+    async def _start_repo(cfg: RepoRunConfig, user: AuthUser, conn: sqlite3.Connection,
+                          runs: RunManager, v: vault.Vault) -> db.RunRecord:
+        if not cfg.authorized:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                "Confirm that you own this repo or may scan it")
+        host = cfg.repo_url.split("/")[2].lower()
+        if host not in settings.repo_allowed_hosts:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                                f"Only repos on {', '.join(settings.repo_allowed_hosts)} can be scanned. "
+                                "For other code, upload a ZIP.")
+        _check_review_key(conn, user.uid, cfg.review_provider)
+        _check_limits(conn, user)
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        token = cfg.github_token.get_secret_value().strip() if cfg.github_token else None
+        token = token or None
+        # The token is sealed (bound to this user and run) only so "Run again" works; wiped on delete.
+        sealed = v.seal(user.uid, f"run:{run_id}", json.dumps({"github_token": token})) if token else None
+        stored = {"kind": "repo", "source": "github", **cfg.model_dump(mode="json", exclude={"github_token"})}
+        job = RepoJob(run_id=run_id, source="github", name=cfg.name, url=cfg.repo_url, depth=cfg.depth,
+                      review_provider=cfg.review_provider.value if cfg.review_provider else None,
+                      branch=cfg.branch, config=cfg, token=token)
+        return _launch_repo(job, stored, user, conn, runs, sealed)
+
+    async def _rerun_repo(data: dict, old_id: str, sealed: bytes | None, user: AuthUser,
+                          conn: sqlite3.Connection, runs: RunManager, v: vault.Vault) -> db.RunRecord:
+        if data.get("source") != "github":
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Uploaded code is deleted after the scan. Upload the ZIP again to re-scan it.")
+        secrets = open_target_secrets(v, user.uid, old_id, sealed)
+        data = {k: x for k, x in data.items() if k not in ("kind", "source")}
+        if secrets.get("github_token"):
+            data["github_token"] = secrets["github_token"]
+        try:
+            cfg = RepoRunConfig.model_validate(data)
+        except ValueError:
+            raise HTTPException(status.HTTP_409_CONFLICT, "The saved settings are no longer valid. Start a new scan.")
+        return await _start_repo(cfg, user, conn, runs, v)
+
+    @app.post("/repo-runs", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def start_repo_run(cfg: RepoRunConfig, user: AuthUser = Depends(get_current_user),
+                             conn: sqlite3.Connection = Depends(get_db),
+                             runs: RunManager = Depends(get_runs),
+                             v: vault.Vault = Depends(vault.get_vault)):
+        """Scan a GitHub/GitLab/Bitbucket repo. Public repos need no token; for a private one send a
+        read-only token (or use /repo-runs/upload). No LLM key is needed unless review_provider is set."""
+        return await _start_repo(cfg, user, conn, runs, v)
+
+    @app.post("/repo-runs/upload", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def start_repo_upload(file: UploadFile = File(description="ZIP of the source code"),
+                                depth: str = Form("deep"), review_provider: str = Form(""),
+                                authorized: bool = Form(False),
+                                user: AuthUser = Depends(get_current_user),
+                                conn: sqlite3.Connection = Depends(get_db),
+                                runs: RunManager = Depends(get_runs)):
+        """Scan code uploaded as a ZIP: nothing to share but the code itself (no token at all).
+        The ZIP is kept in memory only and the unpacked copy is deleted after the scan."""
+        if not authorized:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Confirm that you own this code or may scan it")
+        if depth not in ("quick", "deep"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "depth must be quick or deep")
+        try:
+            provider = Provider(review_provider) if review_provider else None
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unknown review provider")
+        name = (file.filename or "upload.zip").replace("\\", "/").rsplit("/", 1)[-1][:100]
+        if not name.lower().endswith(".zip"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Upload a .zip file")
+        _check_review_key(conn, user.uid, provider)
+        _check_limits(conn, user)
+        cap = settings.repo_max_mb * 1024 * 1024
+        data = bytearray()
+        while chunk := await file.read(1024 * 1024):
+            data += chunk
+            if len(data) > cap:
+                raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE,
+                                    f"The ZIP is bigger than {settings.repo_max_mb} MB")
+        if not data:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "The file is empty")
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        stem = name[:-4] or "upload"
+        stored = {"kind": "repo", "source": "upload", "file": name, "depth": depth,
+                  "review_provider": provider.value if provider else None}
+        job = RepoJob(run_id=run_id, source="upload", name=stem, url=f"upload://{name}", depth=depth,  # type: ignore[arg-type]
+                      review_provider=provider.value if provider else None, upload=bytes(data))
+        return _launch_repo(job, stored, user, conn, runs, None)
 
     @app.get("/runs", response_model=list[db.RunRecord])
     def list_my_runs(user: AuthUser = Depends(get_current_user),
@@ -377,10 +482,14 @@ def create_app() -> FastAPI:
         """Status and live progress (stage, counts). Poll every 2-3 seconds while running."""
         return _my_run(conn, user.uid, run_id)
 
-    def _report(conn, uid: str, run_id: str) -> EvaluationReport:
+    def _report(conn, uid: str, run_id: str, kind: str = "bot"):
         # A saved report never changes, so the parsed copy is kept in memory (key starts
         # with the owner's uid). Ownership is still checked on every request first.
         rec = _my_run(conn, uid, run_id)
+        if rec.kind != kind:
+            other = "/repo-report" if rec.kind == "repo" else "/report"
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"This is a {rec.kind} run: read GET /runs/{run_id}{other}")
         reports = cache.get_cache("reports")
         key = f"{uid}:{run_id}"
         hit = reports.get(key) if cache.enabled() else None
@@ -390,18 +499,20 @@ def create_app() -> FastAPI:
         if raw is None:
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"No report: the run is {rec.status}" + (f" ({rec.error})" if rec.error else ""))
-        report = EvaluationReport.model_validate_json(raw)
+        model = RepoReport if kind == "repo" else EvaluationReport
+        report = model.model_validate_json(raw)
         if cache.enabled():
             reports.set(key, report)
         return report
 
     def _report_md(conn, uid: str, run_id: str) -> str:
-        report = _report(conn, uid, run_id)                  # checks ownership
+        kind = _my_run(conn, uid, run_id).kind
+        report = _report(conn, uid, run_id, kind)            # checks ownership
         mds = cache.get_cache("reports_md")
         key = f"{uid}:{run_id}"
         md = mds.get(key) if cache.enabled() else None
         if md is None:
-            md = render_markdown(report)
+            md = render_repo_markdown(report) if kind == "repo" else render_markdown(report)
             if cache.enabled():
                 mds.set(key, md)
         return md
@@ -415,6 +526,12 @@ def create_app() -> FastAPI:
                       conn: sqlite3.Connection = Depends(get_db)):
         """The full report as JSON (the UI draws it)."""
         return _report(conn, user.uid, run_id)
+
+    @app.get("/runs/{run_id}/repo-report", response_model=RepoReport)
+    def get_my_repo_report(run_id: str, user: AuthUser = Depends(get_current_user),
+                           conn: sqlite3.Connection = Depends(get_db)):
+        """The repo scan report as JSON (findings with file + line, scores, verdict)."""
+        return _report(conn, user.uid, run_id, "repo")
 
     @app.get("/runs/{run_id}/report.md")
     def get_my_report_md(run_id: str, user: AuthUser = Depends(get_current_user),
@@ -505,6 +622,15 @@ def create_app() -> FastAPI:
         if owner is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
         return _report(conn, owner, run_id)
+
+    @app.get("/admin/runs/{run_id}/repo-report", response_model=RepoReport)
+    def admin_repo_report(run_id: str, _: AuthUser = Depends(require_admin),
+                          conn: sqlite3.Connection = Depends(get_db)):
+        """Any user's repo scan report, for supervision."""
+        owner = db.admin_get_run_owner(conn, run_id)
+        if owner is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Run not found")
+        return _report(conn, owner, run_id, "repo")
 
     @app.post("/admin/runs/{run_id}/cancel", response_model=db.RunRecord)
     async def admin_cancel(run_id: str, _: AuthUser = Depends(require_admin),

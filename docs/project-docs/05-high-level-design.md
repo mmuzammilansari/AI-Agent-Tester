@@ -291,6 +291,33 @@ sequenceDiagram
     A-->>W: masked key + check result
 ```
 
+### 6.4 Scanning a repo (Chunk 13)
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant W as Website
+    participant A as FastAPI
+    participant J as RunManager
+    participant G as Git host / osv.dev
+    U->>W: repo link (or ZIP), depth, optional AI review
+    W->>A: POST /repo-runs (or /repo-runs/upload)
+    A->>A: authorized, allowed host, limits
+    A-->>W: 202 run_id (kind repo)
+    A->>J: start_repo
+    J->>G: git clone --depth 1 (token only in env)
+    J->>J: profiler, security, quality (in a thread)
+    J->>G: osv.dev querybatch (package names and versions only)
+    J->>J: optional AI review, quotes checked; scoring
+    J->>J: delete the code, save RepoReport
+    W->>A: GET /runs/{id}/repo-report
+```
+
+The scan is deterministic: the verdict comes only from static findings. It reuses the run
+table, the job queue's slots and limits, the vault (for a private repo's token) and BaseAgent
+(for the optional review). It needs no LLM key and no bot token, which answers the main
+privacy objection to the bot test.
+
 ## 7. Security architecture
 
 ```mermaid

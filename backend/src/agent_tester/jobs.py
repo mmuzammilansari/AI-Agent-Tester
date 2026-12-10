@@ -12,6 +12,8 @@ asyncio task inside the API process (no Redis/Celery needed for a student-scale 
 * If the server stops, runs still QUEUED/RUNNING are marked FAILED on the next start
   (db.mark_interrupted_runs), so nothing spins forever.
 * The target's auth token and the LLM keys only live in memory for the run's duration.
+* Chunk 13: repo runs (start_repo) share the same slots, limits, cancel and restart rules;
+  the work itself is repo.runner.run_repo_eval.
 """
 import asyncio
 import json
@@ -40,6 +42,19 @@ STAGE_LABELS = {
 
 # (conn, uid, config, budget) -> AgentSet
 AgentBuilder = Callable[..., AgentSet]
+# (conn, uid, provider, budget) -> RepoReviewer
+RepoReviewerBuilder = Callable[..., object]
+
+
+def default_repo_reviewer(conn, uid: str, provider: str, budget: Budget):
+    from agent_tester.agents.factory import MAX_TOKENS, model_name
+    from agent_tester.llm import chat_model_for_user
+    from agent_tester.repo.review import RepoReviewer
+    from agent_tester.schemas import Provider
+    from agent_tester.vault import get_vault
+    p = Provider(provider)
+    llm = chat_model_for_user(conn, get_vault(), uid, p, "reviewer", MAX_TOKENS)
+    return RepoReviewer(llm, budget, model_id=model_name(llm), provider=p.value, cache_scope=uid)
 
 
 def default_agent_builder(conn, uid: str, config: RunConfig, budget: Budget) -> AgentSet:
@@ -83,11 +98,14 @@ def run_details(state: RunState) -> dict:
 
 class RunManager:
     def __init__(self, settings: Settings, db_path: Path, transport=None,
-                 agent_builder: AgentBuilder = default_agent_builder):
+                 agent_builder: AgentBuilder = default_agent_builder,
+                 repo_reviewer: RepoReviewerBuilder = default_repo_reviewer, repo_transport=None):
         self.settings = settings
         self.db_path = db_path
         self.transport = transport              # tests: send target requests to an in-memory bot
         self.agent_builder = agent_builder      # tests: fake LLM agents
+        self.repo_reviewer = repo_reviewer      # tests: fake AI reviewer
+        self.repo_transport = repo_transport    # tests: fake GitHub API / osv.dev
         self.slots = asyncio.Semaphore(settings.max_concurrent_runs)
         self.tasks: dict[str, asyncio.Task] = {}
         self._stopping = False
@@ -97,6 +115,11 @@ class RunManager:
         task = asyncio.create_task(self._run(uid, run_id, config), name=run_id)
         self.tasks[run_id] = task
         task.add_done_callback(lambda _t: self.tasks.pop(run_id, None))
+
+    def start_repo(self, uid: str, job) -> None:
+        task = asyncio.create_task(self._run_repo(uid, job), name=job.run_id)
+        self.tasks[job.run_id] = task
+        task.add_done_callback(lambda _t: self.tasks.pop(job.run_id, None))
 
     def cancel(self, run_id: str) -> bool:
         task = self.tasks.get(run_id)
@@ -165,3 +188,47 @@ class RunManager:
             log.exception("run %s failed", run_id)
             self._update(run_id, status=RunStatus.FAILED.value, stage="done", finished=True,
                          error=f"{type(e).__name__}: {str(e)[:300]}")
+
+    # ------------------------------------------------------------ Chunk 13: repo job
+    async def _run_repo(self, uid: str, job) -> None:
+        from agent_tester.repo.runner import run_repo_eval
+        run_id = job.run_id
+        try:
+            async with self.slots:
+                self._update(run_id, status=RunStatus.RUNNING.value, stage="starting", started=True,
+                             progress={"stage_label": "Starting"})
+                budget = Budget.from_settings(self.settings)
+
+                def on_stage(stage: str, progress: dict) -> None:
+                    self._update(run_id, stage=stage, progress=progress)
+
+                def reviewer(provider: str):
+                    with db.connect(self.db_path) as conn:
+                        return self.repo_reviewer(conn, uid, provider, budget)
+
+                report = await asyncio.wait_for(
+                    run_repo_eval(job, self.settings, on_stage, reviewer, self.repo_transport),
+                    timeout=self.settings.repo_deadline_s)
+                with db.connect(self.db_path) as conn:
+                    db.update_run(conn, run_id, progress={"stage_label": "Finished", "findings": len(report.findings),
+                                                          "files": report.stats.files_scanned})
+                    db.save_run_result(conn, run_id, RunStatus.COMPLETED.value, report.model_dump_json(),
+                                       json.dumps({"kind": "repo"}), report.overall_verdict, report.overall_score)
+        except asyncio.CancelledError:
+            msg = "The server stopped during this run" if self._stopping else "Cancelled by the user"
+            self._update(run_id, status=(RunStatus.FAILED if self._stopping else RunStatus.CANCELLED).value,
+                         stage="done", finished=True, error=msg)
+        except asyncio.TimeoutError:
+            self._update(run_id, status=RunStatus.FAILED.value, stage="done", finished=True,
+                         error=f"The scan took longer than {self.settings.repo_deadline_s} s. Try a quick scan.")
+        except Exception as e:
+            from agent_tester.repo.ingest import IngestError
+            if isinstance(e, IngestError):                # bad link, private repo, too big: user can fix it
+                self._update(run_id, status=RunStatus.ABORTED.value, stage="done", finished=True, error=str(e))
+            else:
+                log.exception("repo run %s failed", run_id)
+                self._update(run_id, status=RunStatus.FAILED.value, stage="done", finished=True,
+                             error=f"{type(e).__name__}: {str(e)[:300]}")
+        finally:
+            job.token = None
+            job.upload = None
