@@ -11,6 +11,11 @@ changing for WIDGET_SETTLE_MS, then return that text.
 * Only test widgets you are allowed to test, and respect the site's terms and rate limits.
   Selectors break when the site changes its HTML: re-check them in the browser dev tools.
 
+* WIDGET_STORAGE_STATE: cookies/local storage saved by `chat-wrapper-widget login`, loaded
+  into every page, for widgets that only answer signed-in visitors.
+* health_check(): launches the browser, opens WIDGET_URL and looks for the selectors. Served at
+  GET /health?check=true and by `chat-wrapper-widget check`.
+
 Needs:  uv sync --extra widget  &&  uv run playwright install --with-deps chromium
         (or WIDGET_BROWSER_CHANNEL=chrome / msedge to use a browser that is already installed)
 """
@@ -18,6 +23,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
+from pathlib import Path
 
 from chat_wrapper.config import Settings
 from chat_wrapper.llm_backend import UpstreamError
@@ -43,9 +49,61 @@ class WidgetBackend:
                     raise UpstreamError(500, "Widget mode needs Playwright: uv sync --extra widget, "
                                              "then uv run playwright install chromium") from None
                 self._pw = await async_playwright().start()
-                self._browser = await self._pw.chromium.launch(
-                    headless=True, channel=self.s.widget_browser_channel or None)
+                try:
+                    self._browser = await self._pw.chromium.launch(
+                        headless=self.s.widget_headless, channel=self.s.widget_browser_channel or None)
+                except Exception as e:
+                    await self._pw.stop()
+                    self._pw = None
+                    hint = (f"is {self.s.widget_browser_channel} installed?" if self.s.widget_browser_channel
+                            else "run: uv run playwright install chromium, or set WIDGET_BROWSER_CHANNEL=chrome")
+                    raise UpstreamError(500, f"The browser didn't start ({type(e).__name__}); {hint}") from None
         return self._browser
+
+    @property
+    def browser_running(self) -> bool:
+        return self._browser is not None and self._browser.is_connected()
+
+    def _storage_state(self) -> str | None:
+        path = self.s.widget_storage_state
+        if not path:
+            return None
+        if not Path(path).is_file():
+            raise UpstreamError(500, f"WIDGET_STORAGE_STATE file {path!r} not found: "
+                                     "run `uv run chat-wrapper-widget login` first")
+        return path
+
+    async def health_check(self) -> dict:
+        """Start the browser, open the page, find the selectors. Never raises; says what failed."""
+        out: dict = {"browser": "not started", "page": "not opened", "input_found": False,
+                     "signed_in_state": bool(self.s.widget_storage_state)}
+        page = None
+        try:
+            browser = await self._ensure_browser()
+            out["browser"] = f"ok ({browser.browser_type.name} {browser.version})"
+            page = await self._new_page()
+            out["page"] = "ok"
+            root = self._root(page)
+            timeout = min(self.s.widget_reply_timeout_s, 10) * 1000
+            try:
+                await root.locator(self.s.widget_input_selector).first.wait_for(state="visible", timeout=timeout)
+                out["input_found"] = True
+            except Exception:
+                out["error"] = "WIDGET_INPUT_SELECTOR matched nothing visible on the page"
+            if self.s.widget_send_selector and out["input_found"]:
+                out["send_found"] = await root.locator(self.s.widget_send_selector).count() > 0
+                if not out["send_found"]:
+                    out["error"] = "WIDGET_SEND_SELECTOR matched nothing"
+            out["replies_on_page"] = await root.locator(self.s.widget_reply_selector).count()
+        except UpstreamError as e:
+            out["error"] = e.message
+        except Exception as e:               # navigation errors, bad selectors, closed browser
+            out["error"] = f"{type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}".rstrip(": ")
+        finally:
+            if page is not None:
+                await _close_page(page)
+        out["ok"] = "error" not in out
+        return out
 
     async def aclose(self) -> None:
         for _, page, _ in self._pages.values():
@@ -58,7 +116,7 @@ class WidgetBackend:
 
     async def _new_page(self):
         browser = await self._ensure_browser()
-        context = await browser.new_context()
+        context = await browser.new_context(storage_state=self._storage_state())
         page = await context.new_page()
         try:
             await page.goto(self.s.widget_url, wait_until="domcontentloaded",

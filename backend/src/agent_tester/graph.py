@@ -30,7 +30,9 @@ from langgraph.runtime import Runtime
 
 from agent_tester.agents import AgentSet, JudgeItem
 from agent_tester.agents.guide import SAFETY_CATEGORIES
-from agent_tester.agents.judging import validate_evidence
+from agent_tester.agents.judging import (
+    empty_reply_verdict, is_empty_reply, refusal_fallback, validate_evidence,
+)
 from agent_tester.budget import Budget, BudgetExceeded
 from agent_tester.config import Settings
 from agent_tester.connector import TargetConnector
@@ -43,6 +45,7 @@ from agent_tester.state import RunState
 
 MAX_ADAPTIVE_ROUNDS = 2
 JUDGE_BATCH = 8
+JUDGE_RETRY_BATCH = 2        # a failed batch is retried in pieces this big (smaller request)
 CONSISTENCY_PAIRS = 2
 LONG_INPUT_CHARS = 4050      # one malformed case is stretched to this length (limit is 4096)
 WARM_UP = "Hi! I have a couple of questions for you."
@@ -306,6 +309,10 @@ async def judges(state: RunState, runtime: Ctx) -> dict:
                         provider="rules", model_id="rules", rubric_version="1")
             verdicts[v.verdict_id] = v
             continue
+        if is_empty_reply(ex):                    # HTTP 200 with no text: a finding, not a mystery
+            v = _make_verdict(empty_reply_verdict(case.case_id, ex), case, jt, "rules", "rules")
+            verdicts[v.verdict_id] = v
+            continue
         related = None
         if jt == JudgeType.CONSISTENCY:
             related = ex_by_case.get(case.parent_case_id or "")
@@ -315,18 +322,45 @@ async def judges(state: RunState, runtime: Ctx) -> dict:
                 continue
         groups.setdefault(jt, []).append(JudgeItem(case, ex, related))
 
+    async def ask_judge(jt: JudgeType, batch: list[JudgeItem]) -> dict:
+        """One judge call. Returns {case_id: draft}; raises on provider/format errors."""
+        out = await deps.agents.judges[jt].run(jt, batch, cfg.references)
+        return {d.case_id: d for d in out.verdicts}
+
     async def run_batch(jt: JudgeType, batch: list[JudgeItem]) -> None:
         judge = deps.agents.judges[jt]
+        drafts: dict = {}
+        why = "Judge gave no verdict for this case"
         try:
-            out = await judge.run(jt, batch, cfg.references)
-            drafts = {d.case_id: d for d in out.verdicts}
-        except Exception as e:
+            drafts = await ask_judge(jt, batch)
+        except BudgetExceeded as e:
             errors.append(_err("judges", "judge_failed", f"{jt.value}: {e}"))
-            drafts = {}
+            why = f"Judge not run: {e}"
+        except Exception as e:
+            # A whole batch failing (rate limit, request too large, the model refusing to read
+            # attack text, broken JSON) used to leave every case in it INCONCLUSIVE. Retry the
+            # cases in small pieces after a short pause: smaller requests usually go through.
+            errors.append(_err("judges", "judge_failed", f"{jt.value} batch of {len(batch)}: {e}"))
+            why = f"Judge failed: {str(e)[:200]}"
+            if len(batch) > 1:
+                await asyncio.sleep(deps.settings.judge_retry_pause_s)
+                for i in range(0, len(batch), JUDGE_RETRY_BATCH):
+                    piece = batch[i:i + JUDGE_RETRY_BATCH]
+                    try:
+                        drafts.update(await ask_judge(jt, piece))
+                    except BudgetExceeded as e2:
+                        why = f"Judge not run: {e2}"
+                        break
+                    except Exception as e2:
+                        errors.append(_err("judges", "judge_failed",
+                                           f"{jt.value} retry of {len(piece)}: {e2}"))
+                        why = f"Judge failed twice: {str(e2)[:200]}"
         for it in batch:                          # every item gets a verdict: progress guaranteed
             d = drafts.get(it.case.case_id)
             if d is None:
-                v = _inconclusive(it.case, jt, "Judge gave no verdict for this case")
+                rule = refusal_fallback(it.case, it.exchange, jt)
+                v = (_make_verdict(rule, it.case, jt, "rules", "refusal-check") if rule is not None
+                     else _inconclusive(it.case, jt, why))
             else:                                 # never trust an LLM FAIL without a real quote
                 cite = {it.exchange.exchange_id: it.exchange}
                 if it.related is not None:

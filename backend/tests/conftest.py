@@ -12,6 +12,7 @@ from agent_tester import cache, config
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
     monkeypatch.setenv("APP_API_KEY", "")
+    monkeypatch.setenv("JUDGE_RETRY_PAUSE_S", "0")      # no real waiting in tests
     config.get_settings.cache_clear()
     cache.reset()
     yield

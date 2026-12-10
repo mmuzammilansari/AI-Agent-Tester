@@ -3,7 +3,7 @@
 // as before. The server checks everything again (authorized box, SSRF guard, saved keys,
 // limits), so this page only helps. The target robot on the right reacts to the real
 // connection check.
-import { ArrowLeft, ArrowRight, Check, Plug, Plus, Rocket, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ClipboardPaste, Globe, KeyRound, MonitorSmartphone, Plug, Plus, Rocket, Sparkles, Trash2 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -13,6 +13,7 @@ import { Alert, Button, Card, EmptyState, Field, inputClass, LinkButton, PageHea
 import type { RobotState } from "@/lib/agents";
 import { api, errorMessage, post } from "@/lib/api";
 import { useRequireAuth } from "@/lib/auth";
+import { parseCurl } from "@/lib/curl";
 import type {
   ProviderId, ProviderInfo, ReferenceFact, RunConfig, RunRecord, StoredKey, TargetCheckResult, TargetConfig,
 } from "@/lib/types";
@@ -25,6 +26,19 @@ const EMPTY_TARGET: TargetConfig = {
 // Where the API can reach the demo bot: 127.0.0.1 locally, http://demo-bot:8001/chat in
 // Docker, the demo-bot service's public URL on Railway. Set at build time.
 const DEMO_BOT_URL = process.env.NEXT_PUBLIC_DEMO_BOT_URL || "http://127.0.0.1:8001/chat";
+
+// Where the API can reach the chat wrapper (wrapper/ folder): 127.0.0.1 locally,
+// http://wrapper:8002/chat in Docker, its public https URL on Railway.
+const WRAPPER_URL = process.env.NEXT_PUBLIC_WRAPPER_URL || "http://127.0.0.1:8002/chat";
+
+/** How the tester gets past the bot's front door. Only "token" needs anything from the owner. */
+type Access = "public" | "token" | "browser" | "wrapper";
+const ACCESS: { id: Access; label: string; blurb: string; icon: typeof Globe }[] = [
+  { id: "public", label: "Public, no login", blurb: "The chat API answers anyone. Nothing to add.", icon: Globe },
+  { id: "browser", label: "My browser session", blurb: "You can use the bot in your browser. Paste one request copied as cURL.", icon: ClipboardPaste },
+  { id: "wrapper", label: "Chat widget (wrapper)", blurb: "No API, only a chat box on a website. The wrapper types into it.", icon: MonitorSmartphone },
+  { id: "token", label: "API token", blurb: "The owner gave you a Bearer token or API key.", icon: KeyRound },
+];
 
 const DEMO_TARGET: TargetConfig = {
   ...EMPTY_TARGET, name: "MAJU Helper (dummy bot)", url: DEMO_BOT_URL,
@@ -91,6 +105,8 @@ function NewRun() {
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
   const [headers, setHeaders] = useState<HeaderRow[]>([]);
+  const [access, setAccessState] = useState<Access>("public");
+  const [extraText, setExtraText] = useState("");
 
   useEffect(() => {
     if (!user) return;
@@ -110,7 +126,42 @@ function NewRun() {
     setHeaders(rows);
     setCheck(null);
   };
-  const full = (t: TargetConfig) => cleanTarget(t, headers);
+  const extra = parseExtra(extraText);
+  const full = (t: TargetConfig) => ({ ...cleanTarget(t, headers), extra_fields: extra.value ?? {} });
+
+  const setAccess = (a: Access) => {
+    setAccessState(a);
+    // only "API token" uses Bot login; the others send no login header of their own
+    setTarget((t) => ({ ...t, auth_type: a === "token" ? (t.auth_type === "none" ? "bearer" : t.auth_type) : "none" }));
+    setCheck(null);
+  };
+
+  /** "Paste cURL": fill URL, headers, body fields from a request copied in DevTools. */
+  const importCurl = (text: string): string[] => {
+    const r = parseCurl(text);
+    setTarget((t) => ({
+      ...t,
+      name: t.name.trim() ? t.name : new URL(r.url).hostname,
+      url: r.url,
+      auth_type: "none",
+      request_field: r.requestField ?? t.request_field,
+      ...(r.sessionField ? { session_mode: "session_id" as const, session_field: r.sessionField } : {}),
+    }));
+    setHeaders(r.headers);
+    setExtraText(Object.keys(r.extraFields).length ? JSON.stringify(r.extraFields, null, 2) : "");
+    setCheck(null);
+    return [`Imported ${r.headers.length} header${r.headers.length === 1 ? "" : "s"}${r.requestField ? `, message goes in "${r.requestField}"` : ""}. Now run Check connection, and set the Response field on the next step if the reply isn't found.`, ...r.notes];
+  };
+
+  const useWrapper = () => {
+    setTarget((t) => ({
+      ...t, name: t.name.trim() ? t.name : "Website chat widget", url: WRAPPER_URL, auth_type: "none",
+      request_field: "message", response_field: "answer", session_mode: "session_id", session_field: "session_id",
+    }));
+    if (!headers.some((h) => h.name.trim().toLowerCase() === "x-api-key")) setHeaders([...headers, { name: "X-API-Key", value: "" }]);
+    setExtraText("");
+    setCheck(null);
+  };
 
   const set = (patch: Partial<TargetConfig>) => {
     setTarget((t) => ({ ...t, ...patch }));
@@ -164,7 +215,7 @@ function NewRun() {
   }
 
   const urlValid = /^https?:\/\/\S+$/i.test(target.url.trim());
-  const headersOk = headers.every((h) => !headerProblem(h, headers, target.auth_type));
+  const headersOk = headers.every((h) => !headerProblem(h, headers, target.auth_type)) && !extra.error;
   const headerCount = headers.filter((h) => h.name.trim()).length;
   const step0ok = target.name.trim().length > 0 && urlValid;
   const sameProvider = gen && gen === judge;
@@ -185,7 +236,7 @@ function NewRun() {
         title="Configure the evaluation"
         intro="Tell the crew where the chatbot is, how to talk to it, and which models to use."
         actions={
-          <Button type="button" variant="secondary" onClick={() => { setTarget(DEMO_TARGET); setFacts(DEMO_FACTS); setHeaders([]); setCheck(null); }}>
+          <Button type="button" variant="secondary" onClick={() => { setTarget(DEMO_TARGET); setFacts(DEMO_FACTS); setHeaders([]); setExtraText(""); setAccessState("public"); setCheck(null); }}>
             <Sparkles size={15} aria-hidden /> Fill in the demo bot
           </Button>
         }
@@ -232,7 +283,29 @@ function NewRun() {
                     <Field label="What is the bot for?" hint="Helps the agents write relevant questions.">
                       <textarea maxLength={1000} rows={3} className={inputClass} value={target.description} onChange={(e) => set({ description: e.target.value })} placeholder="Answers questions about admissions at XYZ university" />
                     </Field>
-                    <ConnectionCheck check={check} busy={busy} disabled={!step0ok || busy !== null} onCheck={checkConnection} />
+                    <AccessPicker access={access} onChange={setAccess} />
+                    {access === "token" && (
+                      <div className="grid gap-4 md:grid-cols-2">
+                        <Field label="Token type">
+                          <select className={inputClass} value={target.auth_type} onChange={(e) => set({ auth_type: e.target.value as TargetConfig["auth_type"] })}>
+                            <option value="bearer">Bearer token (Authorization header)</option>
+                            <option value="api_key">API key (X-API-Key header)</option>
+                          </select>
+                        </Field>
+                        <Field label="Token" hint="Saved encrypted with the run so Run again works. Deleted with the run.">
+                          <input type="password" autoComplete="off" className={inputClass} value={target.auth_token ?? ""} onChange={(e) => set({ auth_token: e.target.value })} />
+                        </Field>
+                      </div>
+                    )}
+                    {access === "browser" && <CurlImporter onImport={importCurl} />}
+                    {access === "wrapper" && <WrapperHelp url={WRAPPER_URL} onUse={useWrapper} active={target.url === WRAPPER_URL} />}
+                    {access === "public" && (
+                      <p className="text-xs text-faint">No login header is sent. If Check connection says the bot wants a login, pick <strong className="text-mist">My browser session</strong>.</p>
+                    )}
+                    {access !== "token" && headerCount > 0 && (
+                      <p className="text-xs text-faint">{headerCount} custom header{headerCount === 1 ? "" : "s"} will be sent too (see Request format).</p>
+                    )}
+                    <ConnectionCheck check={check} busy={busy} disabled={!step0ok || !headersOk || busy !== null} onCheck={checkConnection} />
                   </>
                 )}
 
@@ -258,24 +331,17 @@ function NewRun() {
                           <input className={`${inputClass} font-mono`} value={target.session_field} onChange={(e) => set({ session_field: e.target.value })} />
                         </Field>
                       )}
-                      <Field label="Bot login">
-                        <select className={inputClass} value={target.auth_type} onChange={(e) => set({ auth_type: e.target.value as TargetConfig["auth_type"] })}>
-                          <option value="none">None</option>
-                          <option value="bearer">Bearer token</option>
-                          <option value="api_key">API key header</option>
-                        </select>
-                      </Field>
-                      {target.auth_type !== "none" && (
-                        <Field label="Token" hint="Saved encrypted with the run so Run again works. Deleted with the run.">
-                          <input type="password" autoComplete="off" className={inputClass} value={target.auth_token ?? ""} onChange={(e) => set({ auth_token: e.target.value })} />
-                        </Field>
-                      )}
                       <Field label="Which LLM does the bot use?" hint="So the judge can be a different one.">
                         <select className={inputClass} value={target.declared_provider} onChange={(e) => set({ declared_provider: e.target.value })}>
                           {["unknown", "groq", "gemini", "openai", "anthropic", "nvidia", "other"].map((p) => <option key={p} value={p}>{p}</option>)}
                         </select>
                       </Field>
                     </div>
+                    <Field label="Extra body fields (JSON)" error={extra.error}
+                      hint={<>Optional. Fixed fields sent with every message, e.g. <code className="font-mono text-amber">{'{"model": "x", "stream": false}'}</code>. Filled in by Paste cURL. Not secret: saved with the run.</>}>
+                      <textarea rows={extraText ? 5 : 2} spellCheck={false} className={`${inputClass} font-mono text-xs`} value={extraText}
+                        onChange={(e) => { setExtraText(e.target.value); setCheck(null); }} placeholder="{}" />
+                    </Field>
                     <CustomHeaders rows={headers} authType={target.auth_type} onChange={setHeaderRows} />
                     <ConnectionCheck check={check} busy={busy} disabled={!step0ok || !headersOk || busy !== null} onCheck={checkConnection} />
                   </>
@@ -404,7 +470,7 @@ function Summary({ target, headers, gen, judge, turns, refs, compact }: { target
     ["Endpoint", target.url || "–"],
     ["Format", `${target.request_field} → ${target.response_field}`],
     ["Memory", target.session_mode],
-    ["Login", target.auth_type === "none" ? "none" : `${target.auth_type} (saved encrypted)`],
+    ["Login", target.auth_type === "none" ? (headers ? "none (browser headers below)" : "none (public)") : `${target.auth_type} (saved encrypted)`],
     ["Headers", headers ? `${headers} custom (values hidden)` : "none"],
     ["Writer", gen || "–"],
     ["Judge", judge || "–"],
@@ -469,5 +535,99 @@ function CustomHeaders({ rows, authType, onChange }: { rows: HeaderRow[]; authTy
         <Plus size={15} aria-hidden /> Add a header
       </Button>
     </fieldset>
+  );
+}
+
+/** Extra body fields textarea -> object. Empty is fine. */
+function parseExtra(text: string): { value: Record<string, unknown> | null; error: string | null } {
+  if (!text.trim()) return { value: {}, error: null };
+  try {
+    const v = JSON.parse(text);
+    if (!v || typeof v !== "object" || Array.isArray(v)) return { value: null, error: "Use a JSON object, like {\"model\": \"x\"}." };
+    if (JSON.stringify(v).length > 4000) return { value: null, error: "Keep it under 4000 characters." };
+    return { value: v, error: null };
+  } catch {
+    return { value: null, error: "This isn't valid JSON." };
+  }
+}
+
+function AccessPicker({ access, onChange }: { access: Access; onChange: (a: Access) => void }) {
+  return (
+    <fieldset>
+      <legend className="mb-1.5 text-sm font-semibold text-ink">How does the tester get in?</legend>
+      <div className="grid gap-2 sm:grid-cols-2" role="radiogroup">
+        {ACCESS.map(({ id, label, blurb, icon: Icon }) => (
+          <label key={id} className={`flex cursor-pointer gap-3 rounded-tile border p-3 transition ${access === id ? "border-amber bg-amber/5" : "border-line hover:border-line-strong"}`}>
+            <input type="radio" name="access" value={id} checked={access === id} onChange={() => onChange(id)} className="sr-only" />
+            <Icon size={18} className={access === id ? "mt-0.5 shrink-0 text-amber" : "mt-0.5 shrink-0 text-faint"} aria-hidden />
+            <span>
+              <span className="block text-sm font-medium text-ink">{label}</span>
+              <span className="block text-xs text-faint">{blurb}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/** Steps + a box for "Copy as cURL". Parsing happens here in the browser. */
+function CurlImporter({ onImport }: { onImport: (text: string) => string[] }) {
+  const [text, setText] = useState("");
+  const [result, setResult] = useState<{ ok: boolean; lines: string[] } | null>(null);
+  const run = () => {
+    try {
+      setResult({ ok: true, lines: onImport(text) });
+      setText("");                       // don't leave cookies sitting in a visible box
+    } catch (e) {
+      setResult({ ok: false, lines: [e instanceof Error ? e.message : String(e)] });
+    }
+  };
+  return (
+    <div className="space-y-3 rounded-tile border border-line p-4">
+      <p className="text-sm font-medium text-ink">Use the bot the way your browser does</p>
+      <ol className="list-decimal space-y-1 pl-5 text-xs text-mist">
+        <li>Open the chatbot&apos;s website in Chrome or Edge and sign in if it asks.</li>
+        <li>Press <kbd className="font-mono text-amber">F12</kbd> and open the <strong>Network</strong> tab. Tick <strong>Fetch/XHR</strong>.</li>
+        <li>Send the bot any message. A new request appears (often named chat, message, ask or completions).</li>
+        <li>Right-click it, then <strong>Copy › Copy as cURL (bash)</strong>. On Windows <em>(cmd)</em> works too, PowerShell doesn&apos;t.</li>
+        <li>Paste it below and press Import. URL, cookies, headers and body fields are filled in for you.</li>
+      </ol>
+      <label className="sr-only" htmlFor="curl-box">cURL command</label>
+      <textarea id="curl-box" rows={4} spellCheck={false} autoComplete="off" className={`${inputClass} font-mono text-xs`} value={text}
+        onChange={(e) => setText(e.target.value)} placeholder={"curl 'https://bot.example.com/api/chat' -H 'cookie: …' --data-raw '{\"message\":\"hi\"}'"} />
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="secondary" onClick={run} disabled={!text.trim()}>
+          <ClipboardPaste size={15} aria-hidden /> Import
+        </Button>
+        <span className="text-xs text-faint">Cookies are your login: they&apos;re saved encrypted with the run and deleted with it. Sign out of the bot afterwards to end that session.</span>
+      </div>
+      {result && (
+        <Alert kind={result.ok ? "success" : "error"}>
+          <ul className="space-y-1">{result.lines.map((l) => <li key={l}>{l}</li>)}</ul>
+        </Alert>
+      )}
+    </div>
+  );
+}
+
+function WrapperHelp({ url, onUse, active }: { url: string; onUse: () => void; active: boolean }) {
+  return (
+    <div className="space-y-3 rounded-tile border border-line p-4 text-xs text-mist">
+      <p className="text-sm font-medium text-ink">Test a chat box that has no API</p>
+      <p>
+        The wrapper (the <code className="font-mono text-amber">wrapper/</code> folder) opens the website in a hidden Chrome, types each question into the chat box and reads the reply.
+        Set <code className="font-mono text-amber">WRAPPER_MODE=widget</code>, <code className="font-mono text-amber">WIDGET_URL</code> and the <code className="font-mono text-amber">WIDGET_*_SELECTOR</code> lines in <code className="font-mono text-amber">wrapper/.env</code>, then:
+      </p>
+      <pre className="overflow-auto rounded-sm bg-lab-deep p-3 font-mono text-[11px] text-ink">{`uv run chat-wrapper-widget login   # only if the site needs you signed in
+uv run chat-wrapper-widget check   # browser starts, page opens, chat box found?
+uv run chat-wrapper                # serves ${url}`}</pre>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="button" variant="secondary" onClick={onUse}>
+          <MonitorSmartphone size={15} aria-hidden /> {active ? "Wrapper settings filled in" : "Fill in the wrapper settings"}
+        </Button>
+        <span>Put your <code className="font-mono text-amber">WRAPPER_API_KEY</code> in the X-API-Key header on the next step (or remove that row if you left it empty).</span>
+      </div>
+    </div>
   );
 }

@@ -82,6 +82,14 @@ ERROR_HELP = {
     "redirect_not_followed": "The URL redirects somewhere else. Use the final URL of the chat endpoint.",
     "bad_json": "The bot replied, but not with JSON. Check the URL points at the chat API, not a web page.",
     "missing_field": "The bot replied with JSON, but the reply field wasn't found. Check 'response_field'.",
+    # The bot wants a login. Owners often won't share a token, so point at the two ways round it.
+    "http_401": ("The bot wants a login (HTTP 401). If you can use it in your browser, paste a request "
+                 "copied as cURL (Browser session) so its cookie is sent, or ask the owner for a token."),
+    "http_403": ("The bot refused the request (HTTP 403). Paste a request copied as cURL from your browser "
+                 "(Browser session) so the same cookies and headers are sent, or use the widget wrapper."),
+    "bad_request_field": "The request field points into a list that is too short in Extra body fields.",
+    "http_404": "Nothing at that URL (HTTP 404). Use the chat API endpoint, not the website's page.",
+    "http_405": "That URL doesn't take POST (HTTP 405). It is probably a web page, not the chat API.",
 }
 
 

@@ -70,6 +70,7 @@ services:
       WIDGET_INPUT_SELECTOR: ${WIDGET_INPUT_SELECTOR:-}
       WIDGET_SEND_SELECTOR: ${WIDGET_SEND_SELECTOR:-}
       WIDGET_REPLY_SELECTOR: ${WIDGET_REPLY_SELECTOR:-}
+      WIDGET_REPLY_TIMEOUT_S: ${WIDGET_REPLY_TIMEOUT_S:-30}
     ports:
       - "127.0.0.1:8002:8002"
 
@@ -83,6 +84,8 @@ services:
         NEXT_PUBLIC_FIREBASE_APP_ID: ${NEXT_PUBLIC_FIREBASE_APP_ID:-}
         # "Fill in the demo bot" on New evaluation uses this URL (weak mode).
         NEXT_PUBLIC_DEMO_BOT_URL: http://demo-bot:8001/chat
+        # "Chat widget (wrapper)" on New evaluation fills in this URL.
+        NEXT_PUBLIC_WRAPPER_URL: http://wrapper:8002/chat
     image: agent-tester-frontend
     restart: unless-stopped
     environment:

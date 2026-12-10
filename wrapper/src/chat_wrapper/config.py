@@ -42,7 +42,10 @@ class Settings(BaseSettings):
     # Optional key callers must send as X-API-Key or "Authorization: Bearer ...". Put the same
     # value in the tester's Custom headers (or Bot login). Empty = open (fine on localhost only).
     wrapper_api_key: SecretStr = SecretStr("")
-    host: str = "auto"                 # auto = "::" (IPv4 + IPv6, Railway private network)
+    # 127.0.0.1 = this PC only (fine behind ngrok / VS Code port forwarding / Cloudflare Tunnel).
+    # 0.0.0.0 = every network card (router port forwarding). auto = "::" (IPv4 + IPv6) if the
+    # machine has IPv6, else 0.0.0.0; the Docker image uses auto (Railway's private network).
+    host: str = "127.0.0.1"
     port: int = 8002
 
     max_message_chars: int = Field(default=8000, ge=1, le=100_000)
@@ -70,6 +73,11 @@ class Settings(BaseSettings):
     widget_frame_selector: str = ""    # iframe that holds the widget, if any
     widget_browser_channel: str = ""   # "chrome" or "msedge" = use the installed browser instead
                                        # of Playwright's own Chromium (no download needed)
+    # Sign-in for widgets that only answer logged-in visitors: `uv run chat-wrapper-widget login`
+    # opens a real browser window, you sign in yourself, and the cookies are saved to this file.
+    # The owner never has to hand out a token. Keep the file private (it is git-ignored).
+    widget_storage_state: str = ""
+    widget_headless: bool = True       # false = show the browser window (to watch or debug)
     widget_reply_timeout_s: float = Field(default=30, gt=0)
     widget_settle_ms: int = Field(default=1500, ge=0)   # reply must stop changing this long
 
@@ -90,7 +98,15 @@ class Settings(BaseSettings):
 
     @property
     def bind_host(self) -> str:
-        return "::" if self.host == "auto" else self.host
+        if self.host != "auto":
+            return self.host
+        import socket
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+                sock.bind(("::", 0))
+            return "::"
+        except OSError:
+            return "0.0.0.0"
 
 
 @lru_cache

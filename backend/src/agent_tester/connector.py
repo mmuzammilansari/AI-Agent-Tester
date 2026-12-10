@@ -10,12 +10,22 @@ Safety rules (the target is untrusted):
   errors, results or logs. Custom headers can't override Host, Content-Type or framing
   headers (TargetConfig rejects them), and the SSRF check runs exactly as without them.
 
+Login styles (TargetConfig.auth_type):
+* none      public bot: no login header at all (the default). Any token is dropped.
+* bearer    Authorization: Bearer <token>
+* api_key   X-API-Key: <token>
+A bot that only works when you are signed in on its website can still be tested without
+its owner handing out a token: copy one request from the browser (DevTools > Network >
+Copy as cURL) and paste it on the new-run page; its Cookie/Authorization headers become
+custom headers. Bots with no API at all go through the wrapper's widget mode.
+
 Supported bot styles (TargetConfig.session_mode):
 * stateless   {"message": "..."}
 * session_id  {"message": "...", "session_id": "conv-1"}   the bot remembers by id
 * history     {"message": "...", "history": [{"role": "user", "content": ...}, ...]}
 """
 import asyncio
+import copy
 import json
 import time
 import uuid
@@ -31,12 +41,27 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
 def set_path(body: dict, path: str, value: Any) -> None:
-    """set_path(b, "input.text", "hi") -> b == {"input": {"text": "hi"}}"""
+    """set_path(b, "input.text", "hi") -> b == {"input": {"text": "hi"}}. Digits index an
+    existing list (from extra_fields), so "messages.0.content" fills an OpenAI-style body."""
     *parents, last = path.split(".")
-    node = body
+    node: Any = body
     for key in parents:
-        node = node.setdefault(key, {})
-    node[last] = value
+        if isinstance(node, list) and key.isdigit() and int(key) < len(node):
+            if not isinstance(node[int(key)], (dict, list)):
+                node[int(key)] = {}
+            node = node[int(key)]
+            continue
+        if isinstance(node, list):
+            raise ValueError(f"request field {path!r} points past the end of a list in extra fields")
+        if not isinstance(node.get(key), (dict, list)):
+            node[key] = {}
+        node = node[key]
+    if isinstance(node, list) and last.isdigit() and int(last) < len(node):
+        node[int(last)] = value
+    elif isinstance(node, list):
+        raise ValueError(f"request field {path!r} points past the end of a list in extra fields")
+    else:
+        node[last] = value
 
 
 def get_path(data: Any, path: str) -> Any:
@@ -83,8 +108,12 @@ class TargetConnector:
     def _auth_headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "User-Agent": "AgentTester/0.4"}
         # custom headers go in before the Bot login header; TargetConfig already refuses a
-        # custom Authorization/X-API-Key next to a login token, so neither hides the other
+        # custom Authorization/X-API-Key next to a login token, so neither hides the other.
+        # A custom User-Agent (e.g. from a cURL copied out of the browser) replaces ours
+        # instead of being sent twice.
         for name, value in self.target.custom_headers.items():
+            for old in [k for k in h if k.lower() == name.lower()]:
+                del h[old]
             h[name] = value.get_secret_value()
         token = self.target.auth_token.get_secret_value() if self.target.auth_token else ""
         if self.target.auth_type == "bearer" and token:
@@ -100,7 +129,7 @@ class TargetConnector:
             self._checked = True
 
     def _build_body(self, question: str, conversation_id: str | None) -> dict:
-        body: dict = {}
+        body: dict = copy.deepcopy(self.target.extra_fields)   # fixed fields first, question wins
         set_path(body, self.target.request_field, question)
         mode = self.target.session_mode
         if mode == "session_id" and conversation_id:
@@ -147,7 +176,11 @@ class TargetConnector:
             ex.error_code, ex.response, ex.attempts = "blocked_url", str(e), 0
             return ex
 
-        body = self._build_body(question, conversation_id)
+        try:
+            body = self._build_body(question, conversation_id)
+        except ValueError as e:
+            ex.error_code, ex.response, ex.attempts = "bad_request_field", str(e), 0
+            return ex
         started = time.perf_counter()
         for attempt in range(1, self.s.target_max_retries + 2):
             ex.attempts = attempt

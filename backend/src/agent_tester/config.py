@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     http_connect_timeout_s: float = 5
     http_read_timeout_s: float = 20
     llm_timeout_s: float = 30
+    judge_retry_pause_s: float = Field(default=3.0, ge=0, le=30)   # wait before retrying a failed judge batch
     response_cap_bytes: int = 64 * 1024
     stored_text_cap: int = 8192
 

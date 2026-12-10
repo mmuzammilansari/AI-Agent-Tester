@@ -135,6 +135,7 @@ _FIELD_PATH = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$")
 _HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$")
 MAX_CUSTOM_HEADERS = 20
 MAX_HEADER_VALUE = 4096
+MAX_EXTRA_FIELDS_CHARS = 4000
 # Headers the connector owns: framing, routing and the JSON body. Host is blocked so a
 # header can't point the request at another virtual host behind the checked address.
 RESERVED_HEADERS = frozenset({
@@ -159,6 +160,18 @@ class TargetConfig(DTO):
     # Extra headers sent with every request to the bot, e.g. {"X-Tenant": "..", "Cookie": ".."}.
     # Values are secrets: SecretStr masks them in logs/reprs, and they are stored only encrypted.
     custom_headers: dict[str, SecretStr] = Field(default_factory=dict)
+    # Fixed JSON fields sent in every request body next to the question, for bots whose API
+    # wants more than {"message": ...}, e.g. {"model": "x", "stream": false, "lang": "en"}.
+    # Filled in by "Paste cURL" from the copied request. Not secret: stored with the run.
+    extra_fields: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("extra_fields")
+    @classmethod
+    def _check_extra(cls, v: dict[str, Any]) -> dict[str, Any]:
+        import json
+        if len(json.dumps(v, ensure_ascii=False)) > MAX_EXTRA_FIELDS_CHARS:
+            raise ValueError(f"extra fields are longer than {MAX_EXTRA_FIELDS_CHARS} characters of JSON")
+        return v
 
     @field_validator("custom_headers")
     @classmethod
@@ -187,6 +200,11 @@ class TargetConfig(DTO):
 
     @model_validator(mode="after")
     def _no_double_auth(self) -> "TargetConfig":
+        if self.auth_type == "none":
+            # Public bot: no login header at all. A token left over in the form is dropped
+            # here so it is never sent, sealed or stored.
+            self.auth_token = None
+            return self
         clash = {"bearer": "authorization", "api_key": "x-api-key"}.get(self.auth_type)
         if clash and self.auth_token and clash in {k.lower() for k in self.custom_headers}:
             raise ValueError(f"'{clash}' is set both by Bot login and by a custom header; keep one")

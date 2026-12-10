@@ -55,6 +55,8 @@ export interface TargetConfig {
   session_field: string;
   /** Extra headers sent with every request to the bot. Values are secrets: stored encrypted. */
   custom_headers?: Record<string, string>;
+  /** Fixed JSON fields sent in every request body next to the question (e.g. from a pasted cURL). */
+  extra_fields?: Record<string, unknown>;
 }
 
 export interface TargetCheckResult {

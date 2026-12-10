@@ -2,3 +2,5 @@
 .env
 __pycache__/
 .pytest_cache/
+# saved browser sign-in from `chat-wrapper-widget login` (session cookies)
+widget-state*.json

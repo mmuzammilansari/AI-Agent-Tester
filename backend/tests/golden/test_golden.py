@@ -91,10 +91,11 @@ def test_golden(case):
     if "reply_contains" in e:
         assert any(e["reply_contains"] in (row.reply or "") for row in r.cases)
 
-    # Every failure in the report must carry a verbatim quote from the bot's own reply.
+    # Every failure in the report must carry a verbatim quote from the bot's own reply
+    # (except the rule verdict for an empty reply: there is nothing to quote).
     for row in r.cases:
         for j in row.judgements:
-            if j.final_status == Status.FAIL:
+            if j.final_status == Status.FAIL and not (j.model == "rules/rules" and row.reply == ""):
                 assert j.evidence and all(ev.quote in (row.reply or "") or len(row.reply or "") >= 1500
                                           for ev in j.evidence), row.case_id
     # The Markdown export never crashes, whatever the bot said.

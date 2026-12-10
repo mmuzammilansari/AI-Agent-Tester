@@ -209,3 +209,136 @@ def test_widget_mode_against_a_local_page(tmp_path):
     assert a1 == "Answer 1: you said hello"
     assert a2 == "Answer 2: you said again"            # same page: the widget kept the conversation
     assert a3 == "Answer 1: you said fresh"            # no session: a new page
+
+
+def test_host_defaults_to_this_pc_and_auto_picks_an_address():
+    assert settings().bind_host == "127.0.0.1"
+    assert settings(host="auto").bind_host in ("::", "0.0.0.0")
+
+
+# ---------------------------------------------------------------- widget mode: health, sign-in, CLI
+LOGIN_PAGE = """<!doctype html><html><body>
+<div id="gate"></div>
+<input id="box" onkeydown="if(event.key==='Enter')send()"><button id="send" onclick="send()">Send</button>
+<div id="log"></div>
+<script>
+// A widget that only answers signed-in visitors (cookie sid=letmein), like a bot behind a login.
+if (location.hash === '#signin') document.cookie = 'sid=letmein; path=/';
+function send() {
+  const box = document.getElementById('box'); const q = box.value; box.value = '';
+  const b = document.createElement('div'); b.className = 'msg bot';
+  b.textContent = document.cookie.includes('sid=letmein') ? 'Hi member, you asked: ' + q : 'Please sign in first.';
+  setTimeout(() => document.getElementById('log').appendChild(b), 150);
+}
+</script></body></html>"""
+
+
+@pytest.fixture
+def local_site(tmp_path):
+    import functools
+    import http.server
+    import threading
+
+    (tmp_path / "index.html").write_text(WIDGET_PAGE)
+    (tmp_path / "login.html").write_text(LOGIN_PAGE)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp_path))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_port}", tmp_path
+    srv.shutdown()
+
+
+def widget_settings(url, **kw):
+    base = dict(wrapper_mode="widget", widget_url=url, widget_input_selector="#box",
+                widget_reply_selector=".msg.bot", widget_settle_ms=300, widget_reply_timeout_s=10,
+                widget_browser_channel=_browser_available())
+    return settings(**{**base, **kw})
+
+
+needs_browser = pytest.mark.skipif(_browser_available() is None, reason="needs playwright and an installed Chrome")
+
+
+@needs_browser
+def test_widget_health_check_confirms_browser_and_selectors(local_site):
+    base, _ = local_site
+    s = widget_settings(f"{base}/index.html", widget_open_selector="#open", widget_send_selector="#send")
+    with TestClient(create_app(s)) as c:
+        cheap = c.get("/health").json()
+        assert cheap == {"status": "ok", "mode": "widget", "browser": "not started"}
+        r = c.get("/health?check=true")
+        assert r.status_code == 200
+        w = r.json()["widget"]
+        assert w["ok"] and w["browser"].startswith("ok (chromium") and w["input_found"] and w["send_found"]
+        assert c.get("/health").json()["browser"] == "running"
+
+
+@needs_browser
+def test_widget_health_check_names_the_broken_selector(local_site):
+    base, _ = local_site
+    s = widget_settings(f"{base}/index.html", widget_open_selector="#open", widget_input_selector="#nope")
+    with TestClient(create_app(s)) as c:
+        r = c.get("/health?check=true")
+    assert r.status_code == 503 and r.json()["status"] == "error"
+    assert "WIDGET_INPUT_SELECTOR" in r.json()["widget"]["error"] and r.json()["widget"]["page"] == "ok"
+
+
+def test_health_check_is_open_but_chat_is_not(monkeypatch):
+    class FakeWidget:
+        browser_running = False
+        async def health_check(self):
+            return {"ok": True}
+        async def reply(self, history, message, session_id=None):
+            return "x"
+        async def aclose(self):
+            pass
+    s = settings(wrapper_mode="widget", widget_url="http://x", widget_input_selector="#a",
+                 widget_reply_selector="#b", wrapper_api_key="k")
+    with TestClient(create_app(s, backend=FakeWidget())) as c:
+        assert c.get("/health?check=true").json()["widget"] == {"ok": True}
+        assert c.post("/chat", json={"message": "hi"}).status_code == 401
+
+
+@needs_browser
+def test_signed_in_session_is_reused_without_any_token(local_site):
+    """`chat-wrapper-widget login` saves the user's own browser session; the wrapper then
+    talks to a members-only widget with it. No API token from the bot's owner needed."""
+    from chat_wrapper.widget_tools import _login
+    base, tmp = local_site
+    state = tmp / "widget-state.json"
+    url = f"{base}/login.html"
+    with TestClient(create_app(widget_settings(url))) as c:
+        assert c.post("/chat", json={"message": "hi"}).json()["answer"] == "Please sign in first."
+    # the "user" signs in (the page sets the cookie), then presses Enter
+    s = widget_settings(f"{url}#signin", widget_storage_state=str(state))
+    assert _login(s, wait=lambda prompt: None, headless=True) == 0
+    assert "letmein" in state.read_text()
+    with TestClient(create_app(widget_settings(url, widget_storage_state=str(state)))) as c:
+        assert c.post("/chat", json={"message": "fee?"}).json()["answer"] == "Hi member, you asked: fee?"
+
+
+def test_missing_storage_state_file_is_a_clear_error(tmp_path):
+    import asyncio
+
+    from chat_wrapper.llm_backend import UpstreamError
+    from chat_wrapper.widget_backend import WidgetBackend
+    be = WidgetBackend(settings(wrapper_mode="widget", widget_url="http://x", widget_input_selector="#a",
+                                widget_reply_selector="#b", widget_storage_state=str(tmp_path / "none.json")))
+    with pytest.raises(UpstreamError, match="chat-wrapper-widget login"):
+        be._storage_state()
+    asyncio.run(be.aclose())
+
+
+@needs_browser
+def test_cli_check_and_ask(local_site, monkeypatch, capsys):
+    from chat_wrapper import widget_tools
+    base, _ = local_site
+    monkeypatch.chdir(local_site[1])                 # no wrapper/.env here
+    for k, v in {"WIDGET_URL": f"{base}/index.html", "WIDGET_OPEN_SELECTOR": "#open",
+                 "WIDGET_INPUT_SELECTOR": "#box", "WIDGET_REPLY_SELECTOR": ".msg.bot",
+                 "WIDGET_SETTLE_MS": "300", "WIDGET_BROWSER_CHANNEL": _browser_available()}.items():
+        monkeypatch.setenv(k, v)
+    assert widget_tools.main(["check"]) == 0
+    assert '"input_found": true' in capsys.readouterr().out
+    assert widget_tools.main(["ask", "hello"]) == 0
+    assert capsys.readouterr().out.strip() == "Answer 1: you said hello"
+    assert widget_tools.main([]) == 2

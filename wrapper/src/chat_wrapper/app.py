@@ -92,10 +92,21 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
     @app.get("/health")
-    def health() -> dict:
-        info = {"status": "ok", "mode": s.wrapper_mode}
+    async def health(request: Request, check: bool = False):
+        """Cheap by default. In widget mode, ?check=true also launches the browser, opens
+        WIDGET_URL and looks for the selectors (503 if anything fails). Open without the API
+        key, so it never reveals more than which part is broken."""
+        info: dict = {"status": "ok", "mode": s.wrapper_mode}
         if s.wrapper_mode == "llm":
             info["provider"] = s.llm_provider
+            return info
+        be = request.app.state.backend
+        info["browser"] = "running" if getattr(be, "browser_running", False) else "not started"
+        if check and hasattr(be, "health_check"):
+            info["widget"] = await be.health_check()
+            if not info["widget"]["ok"]:
+                info["status"] = "error"
+                return JSONResponse(status_code=503, content=info)
         return info
 
     @app.post("/chat", response_model=ChatResponse)

@@ -84,6 +84,7 @@ With `uv run agent-tester` you can also try `POST /targets/check` in `/docs` wit
 - Set `request_field` / `response_field` to match its API, e.g. `"response_field": "data.reply"`.
 - If it needs a token, set `auth_type` to `bearer` or `api_key` and `auth_token`.
 - If it needs any other header (a tenant id, a cookie, an `Authorization: Token ...` scheme), use **Custom headers** (below).
+- No token from the owner? See **Testing a bot without its API token** below.
 - Gradio/Telegram bots, or bots with no API at all, need a small POST wrapper: see `wrapper/README.md`.
 
 ## Custom headers
@@ -113,8 +114,59 @@ Secrets handling:
   It goes through every check of `POST /runs` again (SSRF, saved keys, one active run, daily limit).
   Runs from before this change have no saved token, so Run again on a bot with a login asks for a new run.
 
+## Testing a bot without its API token (auth-free modes)
+Bot owners often won't hand out a token. Step 1 of **New evaluation** now asks **How does the tester
+get in?** and only one of the four answers needs anything from the owner:
+
+| Choice | What it does | Needs from the owner |
+|---|---|---|
+| **Public, no login** (default) | `auth_type: "none"`: no login header at all | nothing |
+| **My browser session** | You paste one request copied as cURL; its cookies / `Authorization` become custom headers | nothing (you use your own sign-in) |
+| **Chat widget (wrapper)** | Points at the wrapper, which types into the website's chat box | nothing (wrapper `login` uses your own sign-in) |
+| **API token** | `auth_type: "bearer"` or `"api_key"` + token | a token |
+
+**Public.** `auth_type: "none"` sends only `Content-Type` and `User-Agent` (plus any custom headers).
+If a token is left in the form, `TargetConfig` drops it, so it is never sent, sealed or stored.
+
+**Browser session ("Paste cURL").** Open the bot's website, F12 > Network > Fetch/XHR, send a message,
+right-click the request > Copy > **Copy as cURL (bash)** (Windows *cmd* format works too, PowerShell
+doesn't), paste, Import. `frontend/src/lib/curl.ts` parses it in the browser and fills in:
+- the URL;
+- headers: `Cookie` / `Authorization` / CSRF headers first, browser noise dropped (`sec-*`,
+  `accept-encoding`, `priority`, the reserved framing headers), at most 20;
+- the request field (a string field named `message`, `prompt`, `query`, `input`, ... or, for an
+  OpenAI-style body, `messages.<last user>.content`) and a session field (`session_id`,
+  `conversationId`, ...);
+- **Extra body fields**: everything else in the copied JSON body (e.g. `{"model": "x", "lang": "en"}`).
+
+`TargetConfig.extra_fields` is new: a JSON object (max 4000 chars) copied into every request body
+first, then the question goes into `request_field`. Digits in `request_field` index a list that is
+already there, so `messages.1.content` works. It is not secret (stored in `runs.config`); the
+cookies are custom headers, so they are sealed like any header value. A request field that points
+past the end of a list gives the error `bad_request_field` instead of crashing.
+A copied `User-Agent` replaces the tester's own instead of being sent twice.
+
+Limits: the cookie is *your* session, so it expires when the site logs you out (re-import), and the
+tester only speaks JSON over POST. Streaming replies (`text/event-stream`), form posts and
+websockets need the wrapper.
+
+**Check connection hints.** `/targets/check` now explains login walls: HTTP 401/403 say to use
+*My browser session* (or the wrapper), 404/405 say the URL is a web page rather than the chat API.
+
+**Chat widget.** See `wrapper/README.md` (widget mode): `uv run chat-wrapper-widget check` confirms
+the browser starts and the selectors match, `login` saves your own sign-in for members-only widgets,
+and `GET /health?check=true` does the same check over HTTP. The *Fill in the wrapper settings* button
+uses `NEXT_PUBLIC_WRAPPER_URL` (default `http://127.0.0.1:8002/chat`; `http://wrapper:8002/chat` in Docker).
+
+Tests: `backend/tests/test_no_auth.py` (20 tests), `frontend/tests/curl.test.mts` (`npm test`),
+widget tests in `wrapper/tests/test_wrapper.py`.
+
+Ethics: only test bots you are allowed to test (the authorized box still applies), and don't share
+a run's settings: the imported cookie is your login.
+
 ## Viva questions
 1. *What is SSRF and why does our app need a guard?* Our server calls URLs that users give it. Without a check, a user could make it call `169.254.169.254` (cloud secrets) or our own internal services.
 2. *Why check every resolved IP, and why block redirects?* A name can resolve to several addresses, and a public URL can redirect to a private one. Both would bypass a check on the first address only.
 3. *Why does `send()` never raise?* One slow or broken reply should give one ERROR case, not crash a 10-minute run. The scorer counts errors separately (coverage).
 4. *Why is the dummy bot rule-based instead of an LLM?* It is free, instant and predictable, so tests always give the same result and we know exactly which weaknesses the tester should find.
+5. *How do you test a bot whose owner won't give you a token?* If it is public, no login at all. If it works in my browser, I copy one request as cURL and the tester sends my own cookies. If it only has a chat box, the wrapper drives the box in a headless browser. None of these needs the owner's secret.
