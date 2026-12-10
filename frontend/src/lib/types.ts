@@ -53,6 +53,8 @@ export interface TargetConfig {
   auth_token?: string | null;
   session_mode: "stateless" | "session_id" | "history";
   session_field: string;
+  /** Extra headers sent with every request to the bot. Values are secrets: stored encrypted. */
+  custom_headers?: Record<string, string>;
 }
 
 export interface TargetCheckResult {

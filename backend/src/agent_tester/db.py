@@ -50,7 +50,8 @@ CREATE TABLE IF NOT EXISTS runs (
     status             TEXT NOT NULL,        -- QUEUED RUNNING COMPLETED PARTIAL ABORTED CANCELLED FAILED
     stage              TEXT,                 -- last graph node that finished
     progress           TEXT,                 -- JSON: counts for the progress page
-    config             TEXT NOT NULL,        -- JSON, without the target's auth token
+    config             TEXT NOT NULL,        -- JSON, without the target's auth token or header values
+    target_secrets     BLOB,                 -- Fernet("uid|run:<id>|{auth_token, custom_headers}") or NULL
     overall_verdict    TEXT,
     overall_score      REAL,
     error              TEXT,
@@ -93,6 +94,8 @@ def init_db(db_path: Path) -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(runs)")}
         if "deleted_at" not in cols:
             conn.execute("ALTER TABLE runs ADD COLUMN deleted_at TEXT")
+        if "target_secrets" not in cols:
+            conn.execute("ALTER TABLE runs ADD COLUMN target_secrets BLOB")
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
         if "disabled" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
@@ -193,11 +196,15 @@ def _run_record(row: sqlite3.Row) -> RunRecord:
 
 
 def create_run(conn: sqlite3.Connection, uid: str, run_id: str, config_json: str, target_name: str,
-               target_url: str, generator_provider: str, judge_provider: str) -> RunRecord:
+               target_url: str, generator_provider: str, judge_provider: str,
+               target_secrets: bytes | None = None) -> RunRecord:
+    """target_secrets is already encrypted by the vault (see api.start_run)."""
     conn.execute(
         "INSERT INTO runs (run_id, uid, target_name, target_url, generator_provider, judge_provider, "
-        "status, stage, progress, config, created_at) VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', 'queued', '{}', ?, ?)",
-        (run_id, uid, target_name, target_url, generator_provider, judge_provider, config_json, _now()))
+        "status, stage, progress, config, target_secrets, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'QUEUED', 'queued', '{}', ?, ?, ?)",
+        (run_id, uid, target_name, target_url, generator_provider, judge_provider, config_json,
+         target_secrets, _now()))
     rec = get_run(conn, uid, run_id)
     assert rec is not None
     return rec
@@ -245,6 +252,13 @@ def get_run_report(conn: sqlite3.Connection, uid: str, run_id: str) -> str | Non
     return row["report"] if row else None
 
 
+def get_run_config(conn: sqlite3.Connection, uid: str, run_id: str) -> tuple[str, bytes | None] | None:
+    """(config JSON, encrypted target secrets) for "Run again". Owner only."""
+    row = conn.execute("SELECT config, target_secrets FROM runs WHERE uid = ? AND run_id = ? "
+                       "AND deleted_at IS NULL", (uid, run_id)).fetchone()
+    return (row["config"], row["target_secrets"]) if row else None
+
+
 def list_runs(conn: sqlite3.Connection, uid: str, limit: int = 50) -> list[RunRecord]:
     rows = conn.execute(f"SELECT {_RUN_COLS} FROM runs WHERE uid = ? AND deleted_at IS NULL "
                         "ORDER BY created_at DESC LIMIT ?",
@@ -256,7 +270,8 @@ def delete_run(conn: sqlite3.Connection, uid: str, run_id: str) -> bool:
     """Soft delete: the report, details and config are wiped at once, but a small row stays
     so that deleting runs can't be used to get around the daily limit."""
     return conn.execute(
-        "UPDATE runs SET deleted_at = ?, report = NULL, details = NULL, config = '{}', progress = '{}' "
+        "UPDATE runs SET deleted_at = ?, report = NULL, details = NULL, config = '{}', progress = '{}', "
+        "target_secrets = NULL "
         "WHERE uid = ? AND run_id = ? AND deleted_at IS NULL", (_now(), uid, run_id)).rowcount > 0
 
 

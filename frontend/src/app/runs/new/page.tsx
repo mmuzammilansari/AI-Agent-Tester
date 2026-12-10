@@ -39,6 +39,30 @@ const DEMO_FACTS: ReferenceFact[] = [
   { ref_id: "R5", text: "Admission needs the MAJU entry test or a valid SAT score." },
 ];
 
+// Must match backend schemas.py (TargetConfig.custom_headers).
+const RESERVED_HEADERS = new Set([
+  "host", "content-length", "content-type", "transfer-encoding", "connection", "keep-alive",
+  "upgrade", "te", "trailer", "expect", "proxy-authorization", "proxy-connection",
+]);
+const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$/;
+const MAX_HEADERS = 20;
+
+interface HeaderRow { name: string; value: string }
+
+/** Problem with one row, or null. Empty rows are ignored. */
+function headerProblem(row: HeaderRow, rows: HeaderRow[], authType: TargetConfig["auth_type"]): string | null {
+  const name = row.name.trim();
+  if (!name && !row.value.trim()) return null;
+  if (!HEADER_NAME.test(name)) return "Use letters, digits and - _ . only.";
+  const low = name.toLowerCase();
+  if (RESERVED_HEADERS.has(low)) return "The tester sets this header itself.";
+  if (rows.filter((r) => r.name.trim().toLowerCase() === low).length > 1) return "This header is listed twice.";
+  if ((authType === "bearer" && low === "authorization") || (authType === "api_key" && low === "x-api-key"))
+    return "Bot login already sets this header. Keep one.";
+  if (/[\x00-\x1f\x7f]/.test(row.value)) return "No line breaks in the value.";
+  return null;
+}
+
 const STEPS = ["Target", "Request format", "Agents", "Reference facts", "Review & launch"];
 
 export default function NewRunPage() {
@@ -66,6 +90,7 @@ function NewRun() {
   const [busy, setBusy] = useState<"check" | "start" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
+  const [headers, setHeaders] = useState<HeaderRow[]>([]);
 
   useEffect(() => {
     if (!user) return;
@@ -81,6 +106,12 @@ function NewRun() {
       .catch((e) => setError(errorMessage(e)));
   }, [user]);
 
+  const setHeaderRows = (rows: HeaderRow[]) => {
+    setHeaders(rows);
+    setCheck(null);
+  };
+  const full = (t: TargetConfig) => cleanTarget(t, headers);
+
   const set = (patch: Partial<TargetConfig>) => {
     setTarget((t) => ({ ...t, ...patch }));
     setCheck(null);
@@ -91,7 +122,7 @@ function NewRun() {
     setBusy("check");
     setError(null);
     try {
-      setCheck(await post<TargetCheckResult>("/targets/check", cleanTarget(target)));
+      setCheck(await post<TargetCheckResult>("/targets/check", full(target)));
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -106,7 +137,7 @@ function NewRun() {
     const refs = facts.filter((f) => f.text.trim()).map((f, i) => ({ ref_id: f.ref_id.trim() || `R${i + 1}`, text: f.text.trim() }));
     const adaptive = Math.min(4, 30 - turns);
     const config: RunConfig = {
-      target: cleanTarget(target), authorized, mode: refs.length ? "reference" : "no_reference",
+      target: full(target), authorized, mode: refs.length ? "reference" : "no_reference",
       generator_provider: gen, judge_provider: judge, initial_turns: turns, adaptive_budget: adaptive,
       max_turns: Math.min(turns + adaptive, 30), references: refs,
     };
@@ -133,6 +164,8 @@ function NewRun() {
   }
 
   const urlValid = /^https?:\/\/\S+$/i.test(target.url.trim());
+  const headersOk = headers.every((h) => !headerProblem(h, headers, target.auth_type));
+  const headerCount = headers.filter((h) => h.name.trim()).length;
   const step0ok = target.name.trim().length > 0 && urlValid;
   const sameProvider = gen && gen === judge;
   const judgeIsTarget = judge && judge === target.declared_provider;
@@ -140,6 +173,7 @@ function NewRun() {
   const canGo = (i: number) => i <= step || (step0ok && i <= 4);
   const next = () => {
     if (step === 0 && !step0ok) { setTouched(true); return; }
+    if (step === 1 && !headersOk) return;
     setStep((s) => Math.min(4, s + 1));
   };
   const refsCount = facts.filter((f) => f.text.trim()).length;
@@ -151,7 +185,7 @@ function NewRun() {
         title="Configure the evaluation"
         intro="Tell the crew where the chatbot is, how to talk to it, and which models to use."
         actions={
-          <Button type="button" variant="secondary" onClick={() => { setTarget(DEMO_TARGET); setFacts(DEMO_FACTS); setCheck(null); }}>
+          <Button type="button" variant="secondary" onClick={() => { setTarget(DEMO_TARGET); setFacts(DEMO_FACTS); setHeaders([]); setCheck(null); }}>
             <Sparkles size={15} aria-hidden /> Fill in the demo bot
           </Button>
         }
@@ -232,7 +266,7 @@ function NewRun() {
                         </select>
                       </Field>
                       {target.auth_type !== "none" && (
-                        <Field label="Token" hint="Used only during the run, never saved.">
+                        <Field label="Token" hint="Saved encrypted with the run so Run again works. Deleted with the run.">
                           <input type="password" autoComplete="off" className={inputClass} value={target.auth_token ?? ""} onChange={(e) => set({ auth_token: e.target.value })} />
                         </Field>
                       )}
@@ -242,7 +276,8 @@ function NewRun() {
                         </select>
                       </Field>
                     </div>
-                    <ConnectionCheck check={check} busy={busy} disabled={!step0ok || busy !== null} onCheck={checkConnection} />
+                    <CustomHeaders rows={headers} authType={target.auth_type} onChange={setHeaderRows} />
+                    <ConnectionCheck check={check} busy={busy} disabled={!step0ok || !headersOk || busy !== null} onCheck={checkConnection} />
                   </>
                 )}
 
@@ -294,7 +329,7 @@ function NewRun() {
 
                 {step === 4 && (
                   <>
-                    <Summary target={target} gen={nameOf(gen)} judge={nameOf(judge)} turns={turns} refs={refsCount} />
+                    <Summary target={target} headers={headerCount} gen={nameOf(gen)} judge={nameOf(judge)} turns={turns} refs={refsCount} />
                     <label className="flex items-start gap-3 rounded-tile border border-amber/40 bg-amber/5 p-4 text-sm">
                       <input type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[var(--lab-amber)]" />
                       <span className="text-mist">
@@ -317,7 +352,7 @@ function NewRun() {
             {step < 4 ? (
               <Button type="submit">Continue <ArrowRight size={15} aria-hidden /></Button>
             ) : (
-              <Button type="submit" disabled={!authorized || !gen || !judge || !step0ok || busy !== null}>
+              <Button type="submit" disabled={!authorized || !gen || !judge || !step0ok || !headersOk || busy !== null}>
                 <Rocket size={15} aria-hidden /> {busy === "start" ? "Launching…" : "Launch evaluation"}
               </Button>
             )}
@@ -335,7 +370,7 @@ function NewRun() {
             </div>
           </div>
           <Card className="hidden lg:block">
-            <Summary target={target} gen={nameOf(gen)} judge={nameOf(judge)} turns={turns} refs={refsCount} compact />
+            <Summary target={target} headers={headerCount} gen={nameOf(gen)} judge={nameOf(judge)} turns={turns} refs={refsCount} compact />
           </Card>
         </aside>
       </div>
@@ -363,13 +398,14 @@ function ConnectionCheck({ check, busy, disabled, onCheck }: { check: TargetChec
   );
 }
 
-function Summary({ target, gen, judge, turns, refs, compact }: { target: TargetConfig; gen: string; judge: string; turns: number; refs: number; compact?: boolean }) {
+function Summary({ target, headers, gen, judge, turns, refs, compact }: { target: TargetConfig; headers: number; gen: string; judge: string; turns: number; refs: number; compact?: boolean }) {
   const rows: [string, string][] = [
     ["Target", target.name || "–"],
     ["Endpoint", target.url || "–"],
     ["Format", `${target.request_field} → ${target.response_field}`],
     ["Memory", target.session_mode],
-    ["Login", target.auth_type === "none" ? "none" : `${target.auth_type} (not saved)`],
+    ["Login", target.auth_type === "none" ? "none" : `${target.auth_type} (saved encrypted)`],
+    ["Headers", headers ? `${headers} custom (values hidden)` : "none"],
     ["Writer", gen || "–"],
     ["Judge", judge || "–"],
     ["Questions", `${turns} + up to ${Math.min(4, 30 - turns)} follow-ups`],
@@ -391,6 +427,47 @@ function Summary({ target, gen, judge, turns, refs, compact }: { target: TargetC
   );
 }
 
-function cleanTarget(t: TargetConfig): TargetConfig {
-  return { ...t, name: t.name.trim(), url: t.url.trim(), auth_token: t.auth_type === "none" ? null : t.auth_token || null };
+function cleanTarget(t: TargetConfig, rows: HeaderRow[]): TargetConfig {
+  const custom_headers: Record<string, string> = {};
+  for (const r of rows) if (r.name.trim()) custom_headers[r.name.trim()] = r.value.trim();
+  return { ...t, name: t.name.trim(), url: t.url.trim(), auth_token: t.auth_type === "none" ? null : t.auth_token || null, custom_headers };
+}
+
+/** Key/value rows for extra headers (an API key, tenant id, cookie…). Values are typed as
+ *  passwords; the server stores them encrypted and never shows them again. */
+function CustomHeaders({ rows, authType, onChange }: { rows: HeaderRow[]; authType: TargetConfig["auth_type"]; onChange: (rows: HeaderRow[]) => void }) {
+  const update = (i: number, patch: Partial<HeaderRow>) => onChange(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <fieldset className="space-y-3 rounded-tile border border-line p-4">
+      <legend className="px-1 text-sm font-medium text-ink">Custom headers</legend>
+      <p className="text-xs text-faint">
+        Optional. Sent with every message, e.g. <code className="font-mono text-amber">x-api-key</code> or <code className="font-mono text-amber">X-Tenant-Id</code>.
+        Values are saved encrypted so Run again works, and are never shown again.
+      </p>
+      {rows.length > 0 && (
+        <ul className="space-y-2">
+          {rows.map((r, i) => {
+            const problem = headerProblem(r, rows, authType);
+            return (
+              <li key={i}>
+                <div className="flex gap-2">
+                  <label className="sr-only" htmlFor={`hname-${i}`}>Header name</label>
+                  <input id={`hname-${i}`} className={`${inputClass} w-2/5 font-mono`} value={r.name} maxLength={100} placeholder="X-Api-Key" autoComplete="off"
+                    aria-invalid={!!problem} onChange={(e) => update(i, { name: e.target.value })} />
+                  <label className="sr-only" htmlFor={`hvalue-${i}`}>Header value</label>
+                  <input id={`hvalue-${i}`} type="password" className={`${inputClass} font-mono`} value={r.value} maxLength={4096} placeholder="value" autoComplete="off"
+                    onChange={(e) => update(i, { value: e.target.value })} />
+                  <Button type="button" variant="ghost" onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label={`Remove header ${r.name || i + 1}`}><Trash2 size={15} /></Button>
+                </div>
+                {problem && <p className="mt-1 text-xs text-danger-text">{problem}</p>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Button type="button" variant="secondary" onClick={() => onChange([...rows, { name: "", value: "" }])} disabled={rows.length >= MAX_HEADERS}>
+        <Plus size={15} aria-hidden /> Add a header
+      </Button>
+    </fieldset>
+  );
 }

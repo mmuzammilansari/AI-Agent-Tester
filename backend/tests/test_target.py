@@ -255,3 +255,62 @@ def test_server_host(monkeypatch):
     assert server_host() == "127.0.0.1"
     monkeypatch.setenv("HOST", "auto")
     assert server_host() in ("::", "0.0.0.0")
+
+
+# ---------------------------------------------------------------- custom headers
+def test_custom_headers_are_sent_with_every_request():
+    seen = []
+    def handler(req):
+        seen.append(dict(req.headers))
+        return httpx.Response(200, json={"answer": "a"})
+    t = TargetConfig(name="b", url=BOT_URL, auth_type="bearer", auth_token="tok123",
+                     custom_headers={"X-Tenant": " acme ", "Cookie": "sid=abc"})
+    async def go():
+        async with connector(target=t, handler=handler) as c:
+            await c.send("q1", "c1")
+            await c.send("q2", "c2")
+    run(go())
+    assert len(seen) == 2
+    for h in seen:
+        assert h["x-tenant"] == "acme" and h["cookie"] == "sid=abc"
+        assert h["authorization"] == "Bearer tok123" and h["content-type"] == "application/json"
+
+
+@pytest.mark.parametrize("headers, msg", [
+    ({"Host": "evil.internal"}, "set by the tester"),
+    ({"content-type": "text/plain"}, "set by the tester"),
+    ({"Transfer-Encoding": "chunked"}, "set by the tester"),
+    ({"Bad Name": "x"}, "not valid"),
+    ({"X-A": "line1\r\nX-Injected: 1"}, "line break"),
+    ({"X-A": "1", "x-a": "2"}, "twice"),
+    ({f"X-{i}": "v" for i in range(21)}, "at most 20"),
+    ({"X-A": "v" * 5000}, "longer than"),
+])
+def test_custom_headers_validation(headers, msg):
+    with pytest.raises(ValueError, match=msg):
+        TargetConfig(name="b", url=BOT_URL, custom_headers=headers)
+
+
+def test_custom_header_cannot_clash_with_bot_login():
+    with pytest.raises(ValueError, match="keep one"):
+        TargetConfig(name="b", url=BOT_URL, auth_type="bearer", auth_token="t",
+                     custom_headers={"Authorization": "Bearer other"})
+    # without a login token, a custom Authorization header is the way to send odd schemes
+    t = TargetConfig(name="b", url=BOT_URL, custom_headers={"Authorization": "Token abc"})
+    assert t.custom_headers["Authorization"].get_secret_value() == "Token abc"
+
+
+def test_custom_header_values_never_print():
+    t = TargetConfig(name="b", url=BOT_URL, custom_headers={"X-Key": "very-secret-value"})
+    assert "very-secret-value" not in repr(t) and "very-secret-value" not in str(t)
+    assert "very-secret-value" not in t.model_dump_json()
+
+
+def test_custom_headers_keep_ssrf_guard():
+    calls = []
+    t = TargetConfig(name="x", url="http://10.0.0.5/chat", custom_headers={"X-Forwarded-Host": "example.com"})
+    async def go():
+        async with connector(target=t, handler=lambda r: calls.append(r) or httpx.Response(200),
+                             app_env="dev", allow_local_targets=False) as c:
+            return await c.send("hi", "c1")
+    assert run(go()).error_code == "blocked_url" and calls == []

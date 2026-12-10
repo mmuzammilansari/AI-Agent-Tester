@@ -225,3 +225,63 @@ def test_restart_marks_unfinished_runs_failed(tmp_path):
         assert db.mark_interrupted_runs(conn) == 1
         rec = db.get_run(conn, "alice", "run_x")
     assert rec.status == "FAILED" and "restarted" in rec.error and rec.finished_at
+
+
+# ---------------------------------------------------------------- custom headers + Run again
+class HeaderSpy:
+    """ASGI wrapper around the dummy bot that records the headers of every request."""
+    def __init__(self, app):
+        self.app, self.seen = app, []
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            self.seen.append({k.decode().lower(): v.decode() for k, v in scope["headers"]})
+        await self.app(scope, receive, send)
+
+
+def test_custom_headers_stored_encrypted_and_reused_by_run_again(client):
+    save_keys(client)
+    spy = HeaderSpy(create_bot(False))
+    client.app_ref.state.runs.transport = httpx.ASGITransport(app=spy)
+    t = {**TARGET, "auth_type": "bearer", "auth_token": "super-secret-token-123",
+         "custom_headers": {"X-Tenant-Key": "header-secret-456"}}
+    run_id = client.post("/runs", json=body(target=t), headers=H()).json()["run_id"]
+    wait_done(client, run_id)
+    assert spy.seen and all(h.get("x-tenant-key") == "header-secret-456" for h in spy.seen)
+    with db.connect(config.get_settings().db_path) as conn:
+        row = dict(conn.execute("SELECT * FROM runs").fetchone())
+    for secret in ("super-secret-token-123", "header-secret-456"):
+        assert not any(secret in str(v) for v in row.values())          # only ciphertext in the db
+    assert row["target_secrets"]
+
+    assert client.post(f"/runs/{run_id}/rerun", headers=H("mallory")).status_code == 404
+    spy.seen.clear()
+    r = client.post(f"/runs/{run_id}/rerun", headers=H())
+    assert r.status_code == 202 and r.json()["run_id"] != run_id
+    wait_done(client, r.json()["run_id"])
+    assert spy.seen and all(h.get("x-tenant-key") == "header-secret-456"
+                            and h.get("authorization") == "Bearer super-secret-token-123" for h in spy.seen)
+
+    assert client.delete(f"/runs/{run_id}", headers=H()).status_code == 204
+    with db.connect(config.get_settings().db_path) as conn:
+        gone = conn.execute("SELECT target_secrets FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+    assert gone["target_secrets"] is None                               # deleting wipes the secrets
+    assert client.post(f"/runs/{run_id}/rerun", headers=H()).status_code == 404
+
+
+def test_bad_custom_header_is_rejected_without_echoing_it(client):
+    save_keys(client)
+    t = {**TARGET, "custom_headers": {"X-A": "secret-value\r\nX-B: 1"}}
+    r = client.post("/runs", json=body(target=t), headers=H())
+    assert r.status_code == 422 and "line break" in r.text and "secret-value" not in r.text
+
+
+def test_run_again_without_saved_token_asks_for_a_new_run(client):
+    save_keys(client)
+    run_id = client.post("/runs", json=body(), headers=H()).json()["run_id"]
+    wait_done(client, run_id)
+    with db.connect(config.get_settings().db_path) as conn:   # like a run from before this change
+        conn.execute("UPDATE runs SET config = json_set(config, '$.target.auth_type', 'bearer') "
+                     "WHERE run_id = ?", (run_id,))
+    r = client.post(f"/runs/{run_id}/rerun", headers=H())
+    assert r.status_code == 409 and "token" in r.json()["detail"]

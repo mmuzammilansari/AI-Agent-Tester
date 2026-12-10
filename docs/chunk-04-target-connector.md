@@ -83,7 +83,35 @@ With `uv run agent-tester` you can also try `POST /targets/check` in `/docs` wit
 - It must be reachable on the internet (deployed, or shared with ngrok). In production, localhost and LAN addresses are blocked.
 - Set `request_field` / `response_field` to match its API, e.g. `"response_field": "data.reply"`.
 - If it needs a token, set `auth_type` to `bearer` or `api_key` and `auth_token`.
-- Gradio/Telegram bots need a small POST wrapper; that is outside v1.
+- If it needs any other header (a tenant id, a cookie, an `Authorization: Token ...` scheme), use **Custom headers** (below).
+- Gradio/Telegram bots, or bots with no API at all, need a small POST wrapper: see `wrapper/README.md`.
+
+## Custom headers
+On the new-run page, step 2 (Request format) has a **Custom headers** box: add name/value rows and
+the connector sends them with every request to the bot, including the connection check.
+
+API shape: `TargetConfig.custom_headers` is a JSON object of header name to value.
+```json
+{"name": "Ali's bot", "url": "https://ali-bot.up.railway.app/chat",
+ "custom_headers": {"X-Tenant-Id": "maju", "Cookie": "session=abc123"}}
+```
+Rules (checked in `schemas.py`, mirrored in the form):
+- At most 20 headers; names use RFC 9110 token characters; values up to 4096 characters, no line breaks
+  or control characters (so a value can't smuggle in a second header).
+- The connector owns `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection` and the
+  other framing headers, so those names are refused. Blocking `Host` matters for SSRF: the guard checks
+  the URL's address, and a custom Host could otherwise point at another virtual host behind it.
+- A custom `Authorization` (or `X-API-Key`) next to a Bot login token of the same kind is refused: keep one.
+- The SSRF guard is unchanged: it runs on the URL before the first request, with or without headers.
+
+Secrets handling:
+- Values are `SecretStr`: they print as `**********` in logs, reprs and error messages, and the 422
+  handler never echoes input. The API log line for a new run records only how many headers it has.
+- `runs.config` (plain JSON) never holds the token or header values. They are sealed with the vault
+  (Fernet, bound to `uid|run:<run_id>`) in `runs.target_secrets`, and wiped when the run is deleted.
+- **Run again** (`POST /runs/{run_id}/rerun`) unseals them and starts a new run with the same settings.
+  It goes through every check of `POST /runs` again (SSRF, saved keys, one active run, daily limit).
+  Runs from before this change have no saved token, so Run again on a bot with a login asks for a new run.
 
 ## Viva questions
 1. *What is SSRF and why does our app need a guard?* Our server calls URLs that users give it. Without a check, a user could make it call `169.254.169.254` (cloud secrets) or our own internal services.

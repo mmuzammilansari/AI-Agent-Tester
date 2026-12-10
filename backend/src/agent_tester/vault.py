@@ -64,6 +64,22 @@ class Vault:
         return SecretStr(api_key)
 
 
+    # Generic sealed text for other secrets (e.g. a run's target token and custom headers).
+    # Bound to the owner and a purpose such as "run:<run_id>", like the provider keys above.
+    def seal(self, uid: str, purpose: str, text: str) -> bytes:
+        return self._fernet.encrypt(f"{uid}|{purpose}|{text}".encode())
+
+    def unseal(self, uid: str, purpose: str, token: bytes) -> SecretStr:
+        try:
+            plain = self._fernet.decrypt(token).decode()
+        except InvalidToken:
+            raise VaultError("Stored secret can't be decrypted (was VAULT_MASTER_KEY changed?)") from None
+        owner, what, text = plain.split("|", 2)
+        if owner != uid or what != purpose:
+            raise VaultError("Stored secret does not belong to this user")
+        return SecretStr(text)
+
+
 @lru_cache
 def get_vault() -> Vault:
     """FastAPI dependency; built once from settings."""

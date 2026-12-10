@@ -94,6 +94,19 @@ export default function RunPage() {
     }
   }
 
+  // Same settings, bot token and custom headers as this run (the server keeps them encrypted).
+  async function runAgain() {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await post<RunRecord>(`/runs/${id}/rerun`);
+      router.push(`/runs/${next.run_id}`);
+    } catch (e) {
+      setError(errorMessage(e));
+      setBusy(false);
+    }
+  }
+
   async function remove() {
     if (!(await confirm({ title: "Delete this evaluation?", body: "The run and its report are removed from your history.", confirm: "Delete", danger: true }))) return;
     try {
@@ -137,7 +150,8 @@ export default function RunPage() {
                 <Button variant="secondary" onClick={() => window.print()}><Printer size={15} aria-hidden /> Print / PDF</Button>
               </>
             )}
-            {!running && <LinkButton href="/runs/new" variant="secondary"><RotateCcw size={15} aria-hidden /> Run again</LinkButton>}
+            {!running && <Button variant="secondary" onClick={runAgain} disabled={busy}><RotateCcw size={15} aria-hidden /> {busy ? "Starting…" : "Run again"}</Button>}
+            {!running && <LinkButton href="/runs/new" variant="ghost">New setup</LinkButton>}
             {!running && <Button variant="ghost" onClick={remove} aria-label="Delete evaluation"><Trash2 size={15} aria-hidden /></Button>}
           </div>
         </div>

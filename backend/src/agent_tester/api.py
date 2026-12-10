@@ -6,6 +6,7 @@ Run it:  uv run agent-tester      (or: uv run uvicorn agent_tester.api:app --rel
 Docs:    http://127.0.0.1:8000/docs
 """
 import hmac
+import json
 import logging
 import sqlite3
 import uuid
@@ -82,6 +83,22 @@ ERROR_HELP = {
     "bad_json": "The bot replied, but not with JSON. Check the URL points at the chat API, not a web page.",
     "missing_field": "The bot replied with JSON, but the reply field wasn't found. Check 'response_field'.",
 }
+
+
+def seal_target_secrets(v: vault.Vault, uid: str, run_id: str, target: TargetConfig) -> bytes | None:
+    """Encrypt the bot's token and custom header values for "Run again". None if there are none."""
+    secrets: dict = {}
+    if target.auth_token and target.auth_token.get_secret_value():
+        secrets["auth_token"] = target.auth_token.get_secret_value()
+    if target.custom_headers:
+        secrets["custom_headers"] = {k: x.get_secret_value() for k, x in target.custom_headers.items()}
+    return v.seal(uid, f"run:{run_id}", json.dumps(secrets)) if secrets else None
+
+
+def open_target_secrets(v: vault.Vault, uid: str, run_id: str, sealed: bytes | None) -> dict:
+    if not sealed:
+        return {}
+    return json.loads(v.unseal(uid, f"run:{run_id}", sealed).get_secret_value())
 
 
 def target_transport():
@@ -262,11 +279,9 @@ def create_app() -> FastAPI:
                                  reply_preview=None if ex.error_code == "blocked_url" else preview)
 
     # ------------------------------------------------------------ Chunk 10: runs
-    @app.post("/runs", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
-    async def start_run(config: RunConfig, user: AuthUser = Depends(get_current_user),
-                        conn: sqlite3.Connection = Depends(get_db),
-                        runs: RunManager = Depends(get_runs)):
-        """Start a test. Answers at once; poll GET /runs/{run_id} for progress."""
+    async def _launch(config: RunConfig, user: AuthUser, conn: sqlite3.Connection,
+                      runs: RunManager, v: vault.Vault) -> db.RunRecord:
+        """Every check, then store and start. Shared by POST /runs and "Run again"."""
         if not config.authorized:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
                                 "Confirm that you are allowed to test this bot")
@@ -290,12 +305,51 @@ def create_app() -> FastAPI:
 
         db.ensure_user(conn, user.uid, user.email)
         run_id = f"run_{uuid.uuid4().hex[:12]}"
-        stored = config.model_dump_json(exclude={"target": {"auth_token"}})   # token stays in memory
+        # The plain config never holds the bot's token or header values. They are sealed
+        # with the vault (bound to this user and run) so "Run again" can reuse them.
+        stored = config.model_dump_json(exclude={"target": {"auth_token", "custom_headers"}})
+        sealed = seal_target_secrets(v, user.uid, run_id, config.target)
         rec = db.create_run(conn, user.uid, run_id, stored, config.target.name, config.target.url,
-                            config.generator_provider.value, config.judge_provider.value)
+                            config.generator_provider.value, config.judge_provider.value, sealed)
         conn.commit()                                # the job reads the row from its own connection
         runs.start(user.uid, run_id, config)
+        log.info("run %s started for %s (custom headers: %d)", run_id, user.uid,
+                 len(config.target.custom_headers))  # count only, never names or values
         return rec
+
+    @app.post("/runs", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def start_run(config: RunConfig, user: AuthUser = Depends(get_current_user),
+                        conn: sqlite3.Connection = Depends(get_db),
+                        runs: RunManager = Depends(get_runs),
+                        v: vault.Vault = Depends(vault.get_vault)):
+        """Start a test. Answers at once; poll GET /runs/{run_id} for progress."""
+        return await _launch(config, user, conn, runs, v)
+
+    @app.post("/runs/{run_id}/rerun", response_model=db.RunRecord, status_code=status.HTTP_202_ACCEPTED)
+    async def rerun(run_id: str, user: AuthUser = Depends(get_current_user),
+                    conn: sqlite3.Connection = Depends(get_db),
+                    runs: RunManager = Depends(get_runs),
+                    v: vault.Vault = Depends(vault.get_vault)):
+        """Start a new run with the same settings, token and custom headers as an earlier one.
+        Goes through every check of POST /runs again (daily limit included)."""
+        _my_run(conn, user.uid, run_id)
+        found = db.get_run_config(conn, user.uid, run_id)
+        assert found is not None
+        config_json, sealed = found
+        data = json.loads(config_json or "{}")
+        if not data.get("target"):
+            raise HTTPException(status.HTTP_409_CONFLICT, "This run has no saved settings. Start a new run.")
+        secrets = open_target_secrets(v, user.uid, run_id, sealed)
+        data["target"].update(secrets)
+        if data["target"].get("auth_type", "none") != "none" and not data["target"].get("auth_token"):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "This run was started before tokens were saved for Run again. "
+                                "Start a new run and enter the token.")
+        try:
+            config = RunConfig.model_validate(data)
+        except ValueError:
+            raise HTTPException(status.HTTP_409_CONFLICT, "The saved settings are no longer valid. Start a new run.")
+        return await _launch(config, user, conn, runs, v)
 
     @app.get("/runs", response_model=list[db.RunRecord])
     def list_my_runs(user: AuthUser = Depends(get_current_user),

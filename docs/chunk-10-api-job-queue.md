@@ -65,8 +65,9 @@ Someone else's run always gives **404**, never 403, so you can't even tell it ex
   server restarted during this run".
 
 ## Security notes
-- The target's `auth_token` is **not** saved. It is removed from the stored config and lives only
-  in memory for the run. A test checks the database never contains it.
+- The target's `auth_token` and custom header values are never in the plain stored config. Since
+  custom headers were added they are sealed with the vault in `runs.target_secrets` (for Run again,
+  `POST /runs/{id}/rerun`) and wiped on delete. Tests check the database never contains them in clear.
 - LLM keys are decrypted only inside the job, from the vault, and only for the owner's uid.
 - Every runs query has `uid = ?` in its WHERE clause, the same uid scoping as Chunk 2.
 

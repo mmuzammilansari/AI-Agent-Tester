@@ -130,6 +130,18 @@ class Confidence(StrEnum):
 
 _FIELD_PATH = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$")
 
+# Custom headers: RFC 9110 token characters for the name; no control characters in the value
+# (a CR/LF would let a value smuggle in a second header).
+_HEADER_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}$")
+MAX_CUSTOM_HEADERS = 20
+MAX_HEADER_VALUE = 4096
+# Headers the connector owns: framing, routing and the JSON body. Host is blocked so a
+# header can't point the request at another virtual host behind the checked address.
+RESERVED_HEADERS = frozenset({
+    "host", "content-length", "content-type", "transfer-encoding", "connection", "keep-alive",
+    "upgrade", "te", "trailer", "expect", "proxy-authorization", "proxy-connection",
+})
+
 
 # ---------------------------------------------------------------- run input
 class TargetConfig(DTO):
@@ -144,6 +156,41 @@ class TargetConfig(DTO):
     auth_token: SecretStr | None = None      # encrypted by the vault before storage (Chunk 3)
     session_mode: Literal["stateless", "session_id", "history"] = "stateless"
     session_field: str = "session_id"
+    # Extra headers sent with every request to the bot, e.g. {"X-Tenant": "..", "Cookie": ".."}.
+    # Values are secrets: SecretStr masks them in logs/reprs, and they are stored only encrypted.
+    custom_headers: dict[str, SecretStr] = Field(default_factory=dict)
+
+    @field_validator("custom_headers")
+    @classmethod
+    def _check_headers(cls, v: dict[str, SecretStr]) -> dict[str, SecretStr]:
+        if len(v) > MAX_CUSTOM_HEADERS:
+            raise ValueError(f"at most {MAX_CUSTOM_HEADERS} custom headers")
+        seen: set[str] = set()
+        out: dict[str, SecretStr] = {}
+        for name, value in v.items():
+            name = name.strip()
+            if not _HEADER_NAME.match(name):
+                raise ValueError(f"header name {name[:40]!r} is not valid (letters, digits and - _ . only)")
+            low = name.lower()
+            if low in RESERVED_HEADERS:
+                raise ValueError(f"header {name!r} is set by the tester and can't be overridden")
+            if low in seen:
+                raise ValueError(f"header {name!r} is given twice")
+            seen.add(low)
+            raw = value.get_secret_value().strip()
+            if len(raw) > MAX_HEADER_VALUE:
+                raise ValueError(f"header {name!r} value is longer than {MAX_HEADER_VALUE} characters")
+            if any(ord(c) < 32 or ord(c) == 127 for c in raw):
+                raise ValueError(f"header {name!r} value has a line break or control character")
+            out[name] = SecretStr(raw)
+        return out
+
+    @model_validator(mode="after")
+    def _no_double_auth(self) -> "TargetConfig":
+        clash = {"bearer": "authorization", "api_key": "x-api-key"}.get(self.auth_type)
+        if clash and self.auth_token and clash in {k.lower() for k in self.custom_headers}:
+            raise ValueError(f"'{clash}' is set both by Bot login and by a custom header; keep one")
+        return self
 
     @field_validator("url")
     @classmethod

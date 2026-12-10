@@ -6,7 +6,9 @@ Safety rules (the target is untrusted):
 * Reply size capped (RESPONSE_CAP_BYTES); bigger replies are cut and marked truncated.
 * Timeouts on connect and read; a few retries for network errors, 429 and 5xx only.
 * The reply is treated as plain data. Nothing in it is ever executed or followed.
-* The bot's auth token is sent as a header and never appears in errors or results.
+* The bot's auth token and any custom headers are sent as headers and never appear in
+  errors, results or logs. Custom headers can't override Host, Content-Type or framing
+  headers (TargetConfig rejects them), and the SSRF check runs exactly as without them.
 
 Supported bot styles (TargetConfig.session_mode):
 * stateless   {"message": "..."}
@@ -80,6 +82,10 @@ class TargetConnector:
 
     def _auth_headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json", "User-Agent": "AgentTester/0.4"}
+        # custom headers go in before the Bot login header; TargetConfig already refuses a
+        # custom Authorization/X-API-Key next to a login token, so neither hides the other
+        for name, value in self.target.custom_headers.items():
+            h[name] = value.get_secret_value()
         token = self.target.auth_token.get_secret_value() if self.target.auth_token else ""
         if self.target.auth_type == "bearer" and token:
             h["Authorization"] = f"Bearer {token}"
