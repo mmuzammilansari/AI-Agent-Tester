@@ -248,10 +248,57 @@ def test_saved_reports_tool_list_and_resource(tmp_path):
 
 
 def test_main_parses_transport_args(monkeypatch):
+    import uvicorn
     from agent_tester import mcp_server
+    for v in ("PORT", "PROBELAB_MCP_HOST", "PROBELAB_MCP_PORT", "PROBELAB_MCP_TOKEN", "PROBELAB_MCP_TRANSPORT"):
+        monkeypatch.delenv(v, raising=False)
     called: dict = {}
     monkeypatch.setattr(mcp_server.mcp, "run", lambda **kw: called.update(kw))
-    mcp_server.main(["--transport", "http", "--port", "9999"])
-    assert called == {"transport": "http", "host": "127.0.0.1", "port": 9999}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: called.update(kw, app=app))
+    mcp_server.main(["--transport", "http", "--port", "9999"])      # local: no token needed
+    assert (called["host"], called["port"]) == ("127.0.0.1", 9999)
+    called.clear()
     mcp_server.main([])
     assert called["transport"] == "stdio"
+
+
+def test_hosted_mode_reads_port_and_needs_a_token(monkeypatch):
+    import uvicorn
+    from agent_tester import mcp_server
+    monkeypatch.delenv("PROBELAB_MCP_TOKEN", raising=False)
+    monkeypatch.delenv("PROBELAB_MCP_HOST", raising=False)
+    monkeypatch.delenv("PROBELAB_MCP_PORT", raising=False)
+    monkeypatch.setenv("PORT", "4321")                                  # what Railway sets
+    called: dict = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: called.update(kw))
+    with pytest.raises(SystemExit, match="PROBELAB_MCP_TOKEN"):
+        mcp_server.main(["--transport", "sse"])
+    monkeypatch.setenv("PROBELAB_MCP_TOKEN", "t0ken")
+    mcp_server.main(["--transport", "sse"])
+    assert (called["host"], called["port"]) == ("0.0.0.0", 4321)
+
+
+def test_http_app_token_gate_and_health(tmp_path):
+    from agent_tester.mcp_server import http_app
+    app = http_app(create_server(make_deps(tmp_path)), token="t0ken")
+
+    async def go():
+        async with app.router.lifespan_context(app), \
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://x") as c:
+            assert (await c.get("/health")).json()["status"] == "ok"
+            assert (await c.get("/sse")).status_code == 401
+            assert (await c.post("/mcp", json={})).status_code == 401
+            assert (await c.post("/mcp?key=wrong", json={})).status_code == 401
+            # right token: the request reaches the MCP transport (which rejects the empty body)
+            assert (await c.post("/mcp?key=t0ken", json={})).status_code != 401
+            assert (await c.post("/mcp", json={}, headers={"Authorization": "Bearer t0ken"})).status_code != 401
+    asyncio.run(go())
+
+
+def test_hosted_server_refuses_local_paths(tmp_path):
+    folder = tmp_path / "code"
+    folder.mkdir()
+    (folder / "a.py").write_text("print(1)\n")
+    deps = make_deps(tmp_path, allow_local_paths=False)
+    with pytest.raises(ToolError, match="hosted online"):
+        call(deps, "evaluate_repo", {"authorized": True, "path": str(folder)})

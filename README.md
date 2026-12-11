@@ -85,7 +85,7 @@ website's job queue, so the verdicts and scores are the same; no sign-in or data
 cd backend
 uv sync
 uv run probelab-mcp                                  # stdio
-uv run probelab-mcp --transport http --port 8765     # http://127.0.0.1:8765/mcp
+uv run probelab-mcp --transport http --port 8765     # http://127.0.0.1:8765/mcp (and /sse)
 ```
 
 Claude Desktop (`claude_desktop_config.json`):
@@ -107,6 +107,11 @@ LLM keys come from the `env` block or `backend/.env` (`GROQ_API_KEY`, `GEMINI_AP
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`; a `PROBELAB_` prefix wins). Website and
 repo scans need no key. Details, every tool argument and safety notes:
 [docs/chunk-15-mcp-server.md](docs/chunk-15-mcp-server.md).
+
+**claude.ai (browser):** deploy it as a Railway service (start command
+`docker-entrypoint.sh probelab-mcp --transport http`, variable `PROBELAB_MCP_TOKEN`) and add
+`https://<domain>/mcp?key=<token>` under Settings > Connectors. Steps:
+[docs/deploy-mcp-railway.md](docs/deploy-mcp-railway.md).
 
 ## How it works
 
@@ -209,7 +214,7 @@ The 5-minute class demo script: [docs/demo.md](docs/demo.md).
 | `backend/src/agent_tester/repo/` | Repo evaluation: ingest, profiler, security, quality, deps, AI review, scoring |
 | `backend/src/agent_tester/website/` | Website evaluation: safe fetch, browser + axe-core, chatbot detection, checks, scoring |
 | `backend/src/agent_tester/mcp_server.py` | MCP server (FastMCP): all three modes as tools, `uv run probelab-mcp` |
-| `backend/tests/` | 294 tests, including `golden/`, `test_repo_eval.py`, `test_website_eval.py` and `test_mcp_server.py` |
+| `backend/tests/` | 297 tests, including `golden/`, `test_repo_eval.py`, `test_website_eval.py` and `test_mcp_server.py` |
 | `backend/scripts/` | Demo script for each chunk and `check_backend.py` |
 | `frontend/src/` | Next.js pages, the API proxy, 3D lab components |
 | `wrapper/` | Optional `POST /chat` wrapper in front of an LLM provider or a public chat widget ([README](wrapper/README.md)) |

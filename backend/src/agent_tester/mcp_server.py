@@ -17,7 +17,10 @@ as .json and .md, and can be read back as the resource probelab://reports/{run_i
 
 Start it:
     uv run probelab-mcp                                 # stdio (what desktop clients use)
-    uv run probelab-mcp --transport http --port 8765    # streamable HTTP on /mcp
+    uv run probelab-mcp --transport http --port 8765    # web server: /mcp (streamable HTTP) + /sse
+
+Hosted (Railway, for claude.ai): `probelab-mcp --transport http` binds 0.0.0.0:$PORT and needs
+PROBELAB_MCP_TOKEN; the connector URL is https://<domain>/mcp?key=<token> (or /sse?key=<token>).
 
 LLM keys for evaluate_bot (and the optional AI code review) come from environment variables
 or backend/.env: GROQ_API_KEY, GEMINI_API_KEY (or GOOGLE_API_KEY), OPENAI_API_KEY,
@@ -156,6 +159,9 @@ class McpDeps:
     mock_agents_builder: Callable[..., Any] | None = None
     reviewer_builder: ReviewerBuilder = default_reviewer
     reports_dir: Path | None = None
+    # evaluate_repo(path=...) reads files on the machine running the server. Fine for stdio and a
+    # local HTTP server; turned off when the server is hosted (Railway) so callers can't read it.
+    allow_local_paths: bool = True
 
     def get_settings(self) -> Settings:
         return self.settings or get_settings()
@@ -588,6 +594,9 @@ def create_server(deps: McpDeps | None = None) -> FastMCP:
                           review_provider=review_provider.value if review_provider else None, branch=cfg.branch,
                           config=cfg, token=github_token)
         else:
+            if not deps.allow_local_paths:
+                raise ToolError("This server is hosted online, so it can't read local folders. "
+                                "Give a repo_url instead, or run probelab-mcp on your own computer.")
             name, data = await asyncio.to_thread(_read_local_code, path or "", s)
             job = RepoJob(run_id=run_id, source="upload", name=name, url=f"upload://{name}", depth=depth,
                           review_provider=review_provider.value if review_provider else None, upload=data)
@@ -677,14 +686,98 @@ def create_server(deps: McpDeps | None = None) -> FastMCP:
 mcp = create_server()          # `fastmcp run agent_tester.mcp_server:mcp` finds this
 
 
+# ---------------------------------------------------------------- HTTP / SSE (hosted) mode
+LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+TOKEN_FREE_PATHS = ("/health", "/messages")   # /messages needs a session id that only /sse hands out
+
+
+def _truthy(v: str | None) -> bool:
+    return (v or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+class TokenGate:
+    """ASGI middleware: every request must carry the access token, as `Authorization: Bearer <token>`
+    or as `?key=<token>` in the URL (claude.ai's connector dialog only takes a URL)."""
+
+    def __init__(self, app, token: str):
+        self.app, self.token = app, token.encode()
+
+    async def __call__(self, scope, receive, send):
+        import hmac
+        from urllib.parse import parse_qs
+        if scope["type"] != "http" or scope["path"].startswith(TOKEN_FREE_PATHS):
+            return await self.app(scope, receive, send)
+        given = ""
+        for k, v in scope.get("headers", []):
+            if k == b"authorization" and v[:7].lower() == b"bearer ":
+                given = v[7:].decode("latin-1").strip()
+        if not given:
+            given = (parse_qs(scope.get("query_string", b"").decode("latin-1")).get("key") or [""])[0]
+        if not hmac.compare_digest(given.encode(), self.token):
+            from starlette.responses import JSONResponse
+            resp = JSONResponse({"error": "unauthorized",
+                                 "detail": "Add ?key=<PROBELAB_MCP_TOKEN> to the URL or send it as a Bearer token."},
+                                status_code=401)
+            return await resp(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
+def http_app(server: FastMCP, token: str | None = None):
+    """One ASGI app with both remote transports, so any client works with the same server:
+        /mcp            streamable HTTP (current MCP spec; claude.ai, Claude Code, Cursor)
+        /sse            legacy SSE stream (+ POST /messages/?session_id=...)
+        /health         plain JSON for Railway / Docker health checks (no token needed)"""
+    import contextlib
+    from starlette.applications import Starlette
+    from starlette.middleware import Middleware
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    streamable = server.http_app(path="/mcp", transport="http")
+    sse = server.http_app(path="/sse", transport="sse")
+
+    async def health(_request):
+        return JSONResponse({"status": "ok", "server": SERVER_NAME, "endpoints": ["/mcp", "/sse"]})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with streamable.router.lifespan_context(app), sse.router.lifespan_context(app):
+            yield
+
+    middleware = list(streamable.user_middleware)          # FastMCP's request context
+    if token:
+        middleware.insert(0, Middleware(TokenGate, token=token))
+    return Starlette(routes=[Route("/health", health, methods=["GET", "HEAD"]), *streamable.routes, *sse.routes],
+                     middleware=middleware, lifespan=lifespan)
+
+
 def main(argv: list[str] | None = None) -> None:
-    """`uv run probelab-mcp` -> stdio. `--transport http --port 8765` -> streamable HTTP at /mcp."""
+    """`uv run probelab-mcp` -> stdio (Claude Desktop).
+    `--transport http` (or sse) -> one web server with /mcp (streamable HTTP) and /sse, for claude.ai."""
+    hosted = bool(os.getenv("PORT"))                       # Railway, Render, Fly ... set PORT
     ap = argparse.ArgumentParser(prog="probelab-mcp", description="Probelab MCP server (FastMCP)")
-    ap.add_argument("--transport", choices=["stdio", "http", "sse"], default=os.getenv("PROBELAB_MCP_TRANSPORT", "stdio"))
-    ap.add_argument("--host", default=os.getenv("PROBELAB_MCP_HOST", "127.0.0.1"))
-    ap.add_argument("--port", type=int, default=int(os.getenv("PROBELAB_MCP_PORT", "8765")))
+    ap.add_argument("--transport", choices=["stdio", "http", "sse"], default=os.getenv("PROBELAB_MCP_TRANSPORT", "stdio"),
+                    help="stdio for desktop clients; http and sse both start a web server with /mcp and /sse")
+    ap.add_argument("--host", default=os.getenv("PROBELAB_MCP_HOST") or ("0.0.0.0" if hosted else "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.getenv("PROBELAB_MCP_PORT") or os.getenv("PORT") or "8765"))
     args = ap.parse_args(argv)
     if args.transport == "stdio":
         mcp.run(transport="stdio", show_banner=False)
-    else:
-        mcp.run(transport=args.transport, host=args.host, port=args.port)
+        return
+
+    local = args.host in LOOPBACK
+    token = (os.getenv("PROBELAB_MCP_TOKEN") or "").strip() or None
+    if not token and not local and not _truthy(os.getenv("PROBELAB_MCP_ALLOW_NO_TOKEN")):
+        raise SystemExit(
+            "probelab-mcp: listening on a public address without a token would let anyone use your LLM keys.\n"
+            "Set PROBELAB_MCP_TOKEN (e.g. python -c \"import secrets; print(secrets.token_urlsafe(32))\") "
+            "or PROBELAB_MCP_ALLOW_NO_TOKEN=true.")
+    allow_paths = local or _truthy(os.getenv("PROBELAB_MCP_ALLOW_LOCAL_PATHS"))
+    server = mcp if allow_paths else create_server(McpDeps(allow_local_paths=False))
+    import uvicorn
+    import sys
+    print(f"Probelab MCP on http://{args.host}:{args.port}  /mcp (streamable HTTP), /sse (SSE), /health; "
+          f"token {'required' if token else 'OFF'}; local paths {'on' if allow_paths else 'off'}", file=sys.stderr)
+    uvicorn.run(http_app(server, token), host=args.host, port=args.port,
+                proxy_headers=True, forwarded_allow_ips="*", timeout_graceful_shutdown=5,
+                access_log=False)          # access logs would print ?key=<token>

@@ -8,6 +8,7 @@ three services in one Railway project:
 | `backend` | `backend` | No (private network only) | The API. SQLite on a 1 GB volume at `/data` |
 | `frontend` | `frontend` | Yes | The website people open |
 | `demo-bot` | `backend` (same Dockerfile) | Yes | The MAJU Helper dummy bot for the demo |
+| `mcp` (optional) | `backend` (same Dockerfile) | Yes, token-protected | The MCP server for claude.ai: [deploy-mcp-railway.md](deploy-mcp-railway.md) |
 
 Cost: Railway's Hobby plan (about $5 a month, which includes $5 of usage) covers this for a
 class demo. The free trial is enough to try it once.
@@ -112,6 +113,12 @@ Then fill in the secret variables (marked `preserve()` in the file) in the dashb
 generate the two public domains (Railway doesn't put generated domains in the file).
 I couldn't run this against a Railway account from here, so if `plan` reports an error, use
 the dashboard steps above. They create the same thing.
+
+## Optional: the MCP server for claude.ai
+
+Start command `docker-entrypoint.sh probelab-mcp --transport http`, Root Directory `backend`,
+Healthcheck `/health`, a public domain and `PROBELAB_MCP_TOKEN`. Step by step, plus adding it to
+claude.ai: [deploy-mcp-railway.md](deploy-mcp-railway.md).
 
 ## Optional: the chat wrapper
 

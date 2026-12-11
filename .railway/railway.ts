@@ -4,6 +4,7 @@
 //   frontend  Next.js website, the only public URL people open
 //   demo-bot  MAJU Helper dummy bot, public so the API can test it in production
 //   wrapper   chat wrapper (wrapper/): POST /chat in front of an LLM provider, public
+//   mcp       Probelab MCP server for claude.ai (/mcp + /sse, token in ?key=), public
 //
 // Use (after `npm i -g @railway/cli` and `npm install railway` in this folder):
 //   railway login
@@ -84,5 +85,21 @@ export default defineRailway(() => {
     },
   });
 
-  return project("agent-tester", { resources: [backend, frontend, demoBot, wrapper, data] });
+  // The MCP server (Chunk 15) online, for claude.ai: /mcp (streamable HTTP) and /sse, both need
+  // ?key=<PROBELAB_MCP_TOKEN>. Same image as the backend. See docs/deploy-mcp-railway.md.
+  const mcp = service("mcp", {
+    source: github(REPO, { branch: BRANCH, rootDirectory: "backend" }),
+    start: "docker-entrypoint.sh probelab-mcp --transport http",
+    healthcheck: "/health",
+    healthcheckTimeout: 120,
+    env: {
+      PORT: "8080",
+      APP_ENV: "prod",
+      PROBELAB_MCP_TOKEN: preserve(),
+      GROQ_API_KEY: preserve(),
+      GEMINI_API_KEY: preserve(),
+    },
+  });
+
+  return project("agent-tester", { resources: [backend, frontend, demoBot, wrapper, mcp, data] });
 });

@@ -87,7 +87,7 @@ which providers are set, never the values.
 cd backend
 uv sync                                   # installs fastmcp
 uv run probelab-mcp                       # stdio (what desktop clients start)
-uv run probelab-mcp --transport http --port 8765   # streamable HTTP at http://127.0.0.1:8765/mcp
+uv run probelab-mcp --transport http --port 8765   # http://127.0.0.1:8765/mcp (streamable HTTP) + /sse
 ```
 
 Or with the FastMCP CLI: `uv run fastmcp run src/agent_tester/mcp_server.py:mcp`.
@@ -114,6 +114,11 @@ Restart Claude Desktop. The `env` block is optional if the keys are already in `
 claude mcp add probelab -- uv run --directory D:\agent-tester-app\backend probelab-mcp
 ```
 
+### claude.ai (browser)
+claude.ai can't start a program on your PC, so the server has to be online. Deploy it on
+Railway and add `https://<domain>/mcp?key=<PROBELAB_MCP_TOKEN>` as a custom connector:
+[deploy-mcp-railway.md](deploy-mcp-railway.md).
+
 ### Cursor / VS Code
 Same `command` + `args` as Claude Desktop, in `.cursor/mcp.json` or `.vscode/mcp.json`
 (VS Code uses `"servers"` instead of `"mcpServers"`).
@@ -137,16 +142,18 @@ planted weaknesses. `uv run dummy-bot --safe` comes back PASS.
   envs, build output and caches. It must be under `REPO_MAX_MB` (200 MB).
 * At most `MAX_CONCURRENT_RUNS` (2) evaluations at once; website and repo scans stop at
   `WEBSITE_DEADLINE_S` / `REPO_DEADLINE_S`.
-* stdio mode is for your own machine. If you serve it over HTTP, keep it on `127.0.0.1` or put
-  it behind authentication: whoever can reach it can spend your LLM keys.
+* stdio mode is for your own machine. Over HTTP on any non-local address the server needs
+  `PROBELAB_MCP_TOKEN` (`?key=` or `Authorization: Bearer`) and won't start without it, and
+  `evaluate_repo(path=...)` is switched off so callers can't read the server's files.
 
 ## Tests
-`backend/tests/test_mcp_server.py` (16 tests) calls every tool through a real FastMCP client in
+`backend/tests/test_mcp_server.py` (19 tests) calls every tool through a real FastMCP client in
 memory: the weak demo bot FAILs and the safe one PASSes with mock agents, two providers are
 picked from two keys, reference facts switch on reference mode, the fake good website PASSes and
 its chat API is found, the bad one FAILs with its public `.env`, a local folder and a `.zip` are
 scanned (secrets masked, `node_modules` skipped, code deleted), saved reports come back through
-the tool and the resource, and progress only ever goes up.
+the tool and the resource, progress only ever goes up, and the hosted mode (PORT, token gate on
+`/mcp` and `/sse`, no local paths) behaves.
 
 ```powershell
 cd backend
